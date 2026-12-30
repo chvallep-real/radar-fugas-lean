@@ -20,6 +20,12 @@ def test_enmascara_correo_con_apostrofo():
     assert "o'connor" not in res.texto_sanitizado
 
 
+def test_enmascara_correo_seguido_de_guion():
+    res = sanitize_text("Nota: juan@empresa.mx-urgente y ana@sub.mx-company.com")
+    assert res.texto_sanitizado == "Nota: [EMAIL_OCULTO]-urgente y [EMAIL_OCULTO]"
+    assert res.conteo_por_tipo == {"EMAIL": 2}
+
+
 @pytest.mark.parametrize(
     "telefono",
     [
