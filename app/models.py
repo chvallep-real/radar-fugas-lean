@@ -41,6 +41,9 @@ class FugaCreate(BaseModel):
 class Fuga(FugaCreate):
     id: int
     created_at: str
+    giro: str
+    proceso: str
+    responsable: str
 
     @computed_field
     @property

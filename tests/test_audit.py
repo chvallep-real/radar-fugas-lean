@@ -175,3 +175,24 @@ def test_decision_humana_validaciones_y_seguridad(db_and_client):
     )
     assert res_422.status_code == 422
     assert "Revisa los campos de la decisión:" in res_422.text
+
+
+def test_proceso_de_200_caracteres_con_telefono_se_guarda_y_lee_tras_enmascarar(db_and_client):
+    _db_path, client = db_and_client
+    proceso_200 = ("a" * 189) + " 5512345678"
+    assert len(proceso_200) == 200
+    payload = {
+        "giro": "Distribuidora",
+        "proceso": proceso_200,
+        "frecuencia_semanal": "10",
+        "minutos_por_incidente": "30",
+        "costo_hora_estimado_mxn": "250",
+        "responsable": "Laura Gómez",
+        "tiene_datos_accesibles": "true",
+    }
+    res = client.post("/casos", data=payload, follow_redirects=False)
+    assert res.status_code == 303
+    detail = client.get(res.headers["location"])
+    assert detail.status_code == 200
+    assert "[TEL_OCULTO]" in detail.text
+    assert "5512345678" not in detail.text

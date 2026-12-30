@@ -99,20 +99,13 @@ def crear_caso(
     tiene_datos_accesibles: bool = Form(False),
 ):
     _verify_same_origin(request)
-    sanitized_text, pii_counts = sanitize_fields(
-        {
-            "giro": giro,
-            "proceso": proceso,
-            "responsable": responsable,
-        }
-    )
     valores = {
-        "giro": sanitized_text["giro"],
-        "proceso": sanitized_text["proceso"],
+        "giro": giro,
+        "proceso": proceso,
         "frecuencia_semanal": frecuencia_semanal,
         "minutos_por_incidente": minutos_por_incidente,
         "costo_hora_estimado_mxn": costo_hora_estimado_mxn,
-        "responsable": sanitized_text["responsable"],
+        "responsable": responsable,
         "tiene_datos_accesibles": tiene_datos_accesibles,
     }
     try:
@@ -125,6 +118,15 @@ def crear_caso(
             context={"errores": errores, "valores": valores},
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
+
+    sanitized_text, pii_counts = sanitize_fields(
+        {
+            "giro": payload.giro,
+            "proceso": payload.proceso,
+            "responsable": payload.responsable,
+        }
+    )
+    payload = payload.model_copy(update=sanitized_text)
 
     db_path = _db_path_for(request)
     fuga = create_fuga(payload, db_path)
@@ -192,12 +194,11 @@ def registrar_decision_humana(
     if fuga is None:
         raise HTTPException(status_code=404, detail="Caso no encontrado")
 
-    sanitized_text, pii_counts = sanitize_fields({"actor": actor, "detalle": detalle})
     try:
         decision = DecisionCreate(
             accion=accion,
-            actor=sanitized_text["actor"],
-            detalle=sanitized_text["detalle"],
+            actor=actor,
+            detalle=detalle,
         )
     except ValidationError as exc:
         evaluacion = evaluar_fuga(fuga)
@@ -215,6 +216,11 @@ def registrar_decision_humana(
             },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
+
+    sanitized_text, pii_counts = sanitize_fields(
+        {"actor": decision.actor, "detalle": decision.detalle}
+    )
+    decision = decision.model_copy(update=sanitized_text)
 
     create_audit_log(
         caso_id=caso_id,
