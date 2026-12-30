@@ -33,6 +33,18 @@ def test_enmascara_telefonos_mx(telefono: str):
     assert telefono not in res.texto_sanitizado
 
 
+def test_enmascara_telefono_con_parentesis_antes_de_cantidad():
+    res = sanitize_text("Contacto (55) 1234-5678 5 veces por semana")
+    assert res.texto_sanitizado == "Contacto [TEL_OCULTO] 5 veces por semana"
+    assert res.conteo_por_tipo == {"TEL": 1}
+
+
+def test_no_altera_codigos_alfanumericos_con_diez_digitos():
+    res = sanitize_text("SKU AB1234567890CD y lote XZ0987654321")
+    assert res.texto_sanitizado == "SKU AB1234567890CD y lote XZ0987654321"
+    assert res.hubo_enmascaramiento is False
+
+
 def test_enmascara_rfc_persona_fisica_y_moral():
     texto = "Facturar con RFC GODE561231GR8 o moral EJM900115AB1"
     res = sanitize_text(texto)

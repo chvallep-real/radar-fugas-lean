@@ -28,10 +28,16 @@ RFC_RE = re.compile(
 )
 
 PHONE_MX_RE = re.compile(
-    r"(?<![\d+])"
-    r"(?P<prefix>\+?52[\s-]?(?:1[\s-]?)?)?"
-    r"(?P<local>(?:\(\d{2,3}\)[\s-]?|\d)(?:[\s-]?\d){6,9})"
-    r"(?!\d)"
+    r"(?<![A-Za-z0-9+])"
+    r"(?:\+?52[\s-]?(?:1[\s-]?)?)?"
+    r"(?:"
+    r"\(\d{2}\)[\s-]?\d{4}[\s-]?\d{4}"
+    r"|\(\d{3}\)[\s-]?\d{3}[\s-]?\d{4}"
+    r"|\d{2}[\s-]?\d{4}[\s-]?\d{4}"
+    r"|\d{3}[\s-]?\d{3}[\s-]?\d{4}"
+    r"|\d{2}(?:[\s-]\d{2}){4}"
+    r")"
+    r"(?![A-Za-z0-9])"
 )
 
 
@@ -51,20 +57,6 @@ def _mask_regex(text: str, pattern: re.Pattern[str], placeholder: str) -> tuple[
         return placeholder
 
     return pattern.sub(_replace, text), count
-
-
-def _mask_phone_mx(text: str) -> tuple[str, int]:
-    count = 0
-
-    def _replace(match: re.Match[str]) -> str:
-        nonlocal count
-        local_digits = re.sub(r"\D", "", match.group("local"))
-        if len(local_digits) != 10:
-            return match.group(0)
-        count += 1
-        return "[TEL_OCULTO]"
-
-    return PHONE_MX_RE.sub(_replace, text), count
 
 
 def sanitize_text(text: str) -> SanitizeResult:
@@ -90,7 +82,7 @@ def sanitize_text(text: str) -> SanitizeResult:
     if rfc_count:
         conteo["RFC"] = rfc_count
 
-    sanitized, tel_count = _mask_phone_mx(sanitized)
+    sanitized, tel_count = _mask_regex(sanitized, PHONE_MX_RE, "[TEL_OCULTO]")
     if tel_count:
         conteo["TEL"] = tel_count
 
