@@ -138,3 +138,38 @@ def test_crear_caso_responsable_solo_espacios_retorna_422(client: TestClient):
     assert res.status_code == 422
     assert "Revisa los datos capturados:" in res.text
     assert 'hx-boost="false"' in res.text
+
+
+def test_crear_caso_rechaza_otros_origenes(client: TestClient):
+    payload = {
+        "giro": "Servicios",
+        "proceso": "Reporte semanal",
+        "frecuencia_semanal": "5",
+        "minutos_por_incidente": "15",
+        "costo_hora_estimado_mxn": "200",
+        "responsable": "Mario",
+    }
+
+    res_origin = client.post(
+        "/casos",
+        data=payload,
+        headers={"Origin": "http://localhost:3000"},
+        follow_redirects=False,
+    )
+    assert res_origin.status_code == 403
+
+    res_fetch_site = client.post(
+        "/casos",
+        data=payload,
+        headers={"Sec-Fetch-Site": "cross-site"},
+        follow_redirects=False,
+    )
+    assert res_fetch_site.status_code == 403
+
+    res_same_origin = client.post(
+        "/casos",
+        data=payload,
+        headers={"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"},
+        follow_redirects=False,
+    )
+    assert res_same_origin.status_code == 303

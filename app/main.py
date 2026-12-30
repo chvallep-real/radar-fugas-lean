@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -34,6 +35,23 @@ app = FastAPI(title="Radar de Fugas Lean", lifespan=lifespan)
 
 def _db_path_for(request: Request) -> Path | str | None:
     return getattr(request.app.state, "db_path", None)
+
+
+def _verify_same_origin(request: Request) -> None:
+    sec_fetch_site = request.headers.get("sec-fetch-site")
+    if sec_fetch_site is not None and sec_fetch_site.lower() not in {"same-origin", "none"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Origen no permitido")
+
+    host = request.headers.get("host", "").lower()
+    origin = request.headers.get("origin")
+    if origin is not None:
+        if urlsplit(origin).netloc.lower() != host:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Origen no permitido")
+        return
+
+    referer = request.headers.get("referer")
+    if referer is not None and urlsplit(referer).netloc.lower() != host:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Origen no permitido")
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -73,6 +91,7 @@ def crear_caso(
     responsable: str = Form(...),
     tiene_datos_accesibles: bool = Form(False),
 ):
+    _verify_same_origin(request)
     valores = {
         "giro": giro,
         "proceso": proceso,
