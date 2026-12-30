@@ -14,6 +14,12 @@
   </div>
 </div>
 
+{% if pii_enmascarada %}
+<div class="alert-info" role="status">
+  <strong>Protección de datos:</strong> se detectaron y enmascararon datos sensibles (PII) antes de guardar en la base de datos.
+</div>
+{% endif %}
+
 <section class="kpi-grid" aria-label="Línea base del caso">
   <article class="kpi-card">
     <div class="kpi-label">Horas / mes</div>
@@ -77,7 +83,91 @@
       <p style="margin-bottom: 0;">{{ ficha_aire.ejecutar.metrica_exito }}</p>
     </article>
   </div>
+
+  <article>
+    <h3>Decisión humana sobre la recomendación</h3>
+    {% if decision_errores %}
+    <div class="alert-error" role="alert">
+      <strong>Revisa los campos de la decisión:</strong>
+      <ul style="margin-bottom: 0;">
+        {% for error in decision_errores %}
+          <li>{{ error }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+    <form method="post" action="/casos/{{ fuga.id }}/decision" hx-boost="false">
+      <div class="grid">
+        <label for="actor">
+          Quién revisa
+          <input
+            type="text"
+            id="actor"
+            name="actor"
+            value="{{ fuga.responsable }}"
+            placeholder="Nombre de quien aprueba o rechaza"
+            pattern=".*\S.*"
+            title="Ingresa al menos un carácter visible"
+            required
+          >
+        </label>
+        <label for="detalle">
+          Nota opcional
+          <input
+            type="text"
+            id="detalle"
+            name="detalle"
+            placeholder="Ej. Aprobado para piloto de 30 días"
+          >
+        </label>
+      </div>
+      <div class="decision-actions">
+        <button type="submit" name="accion" value="APROBADO_HUMANO">Aprobar recomendación</button>
+        <button type="submit" name="accion" value="RECHAZADO_HUMANO" class="secondary outline">Rechazar recomendación</button>
+      </div>
+    </form>
+  </article>
 </section>
+
+<article aria-label="Bitácora de Auditoría">
+  <h2>Bitácora de Auditoría</h2>
+  {% if audit_logs %}
+  <div class="overflow-auto">
+    <table class="striped">
+      <thead>
+        <tr>
+          <th scope="col">Fecha (UTC)</th>
+          <th scope="col">Acción</th>
+          <th scope="col">Actor</th>
+          <th scope="col">Detalle</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for log in audit_logs %}
+        <tr>
+          <td><small>{{ log.created_at }}</small></td>
+          <td>
+            {% if log.accion == "APROBADO_HUMANO" %}
+              <span class="badge badge-verde">{{ log.accion }}</span>
+            {% elif log.accion == "RECHAZADO_HUMANO" %}
+              <span class="badge badge-rojo">{{ log.accion }}</span>
+            {% elif log.accion == "PII_ENMASCARADA" %}
+              <span class="badge badge-amarillo">{{ log.accion }}</span>
+            {% else %}
+              <span class="badge badge-human">{{ log.accion }}</span>
+            {% endif %}
+          </td>
+          <td>{{ log.actor }}</td>
+          <td>{{ log.detalle or "—" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="secondary" style="margin-bottom: 0;">Sin eventos registrados todavía.</p>
+  {% endif %}
+</article>
 
 <article>
   <h2>Detalle operativo</h2>
