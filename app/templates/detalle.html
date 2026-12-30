@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+
+{% block title %}Caso #{{ fuga.id }} — Radar de Fugas Lean{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Caso #{{ fuga.id }}: {{ fuga.proceso }}</h1>
+    <p class="secondary" style="margin: 0;">Giro: {{ fuga.giro }} · Registrado: {{ fuga.created_at }}</p>
+  </div>
+  <div style="display: flex; gap: 0.5rem;">
+    <a href="/" role="button" class="secondary outline">Volver al tablero</a>
+    <a href="/captura" role="button">+ Nueva fuga</a>
+  </div>
+</div>
+
+<section class="kpi-grid" aria-label="Línea base del caso">
+  <article class="kpi-card">
+    <div class="kpi-label">Horas / mes</div>
+    <p class="kpi-value">{{ fuga.horas_mes | horas }}</p>
+    <small>({{ fuga.frecuencia_semanal }} × {{ fuga.minutos_por_incidente }} / 60) × 4.33</small>
+  </article>
+  <article class="kpi-card">
+    <div class="kpi-label">Pérdida mensual estimada</div>
+    <p class="kpi-value loss">{{ fuga.perdida_mensual_mxn | mxn }}</p>
+    <small>{{ fuga.horas_mes | horas }} × {{ fuga.costo_hora_estimado_mxn | mxn }}</small>
+  </article>
+  <article class="kpi-card">
+    <div class="kpi-label">Datos accesibles</div>
+    <p class="kpi-value" style="font-size: 1.25rem; margin-top: 0.35rem;">
+      {% if fuga.tiene_datos_accesibles %}
+        <span class="badge badge-yes">Sí disponibles</span>
+      {% else %}
+        <span class="badge badge-no">No disponibles</span>
+      {% endif %}
+    </p>
+  </article>
+</section>
+
+<article>
+  <h2>Detalle operativo</h2>
+  <table>
+    <tbody>
+      <tr>
+        <th scope="row">Giro</th>
+        <td>{{ fuga.giro }}</td>
+      </tr>
+      <tr>
+        <th scope="row">Proceso</th>
+        <td>{{ fuga.proceso }}</td>
+      </tr>
+      <tr>
+        <th scope="row">Frecuencia semanal</th>
+        <td>{{ fuga.frecuencia_semanal }} incidentes / semana</td>
+      </tr>
+      <tr>
+        <th scope="row">Minutos por incidente</th>
+        <td>{{ fuga.minutos_por_incidente }} min</td>
+      </tr>
+      <tr>
+        <th scope="row">Costo hora estimado</th>
+        <td>{{ fuga.costo_hora_estimado_mxn | mxn }}</td>
+      </tr>
+      <tr>
+        <th scope="row">Responsable</th>
+        <td>{{ fuga.responsable }}</td>
+      </tr>
+      <tr>
+        <th scope="row">¿Tiene datos accesibles?</th>
+        <td>{{ "Sí" if fuga.tiene_datos_accesibles else "No" }}</td>
+      </tr>
+      <tr>
+        <th scope="row">Fecha de registro (UTC)</th>
+        <td>{{ fuga.created_at }}</td>
+      </tr>
+    </tbody>
+  </table>
+</article>
+{% endblock %}

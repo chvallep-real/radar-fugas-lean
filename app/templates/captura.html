@@ -1,0 +1,232 @@
+{% extends "base.html" %}
+
+{% block title %}Capturar Fuga — Radar de Fugas Lean{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Capturar nueva fuga</h1>
+    <p class="secondary" style="margin: 0;">Completa los 3 pasos para calcular la línea base mensual.</p>
+  </div>
+  <a href="/" class="secondary">Volver al tablero</a>
+</div>
+
+{% if errores %}
+<div class="alert-error" role="alert">
+  <strong>Revisa los datos capturados:</strong>
+  <ul style="margin-bottom: 0;">
+    {% for error in errores %}
+      <li>{{ error }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<div class="wizard-steps" aria-label="Pasos de captura">
+  <div class="wizard-step-pill active" data-pill="1">1. Giro y proceso</div>
+  <div class="wizard-step-pill" data-pill="2">2. Frecuencia y costo</div>
+  <div class="wizard-step-pill" data-pill="3">3. Responsable y datos</div>
+</div>
+
+<article>
+  <form id="wizard-form" method="post" action="/casos" hx-boost="false">
+    <section class="wizard-panel" data-step="1">
+      <h2>Paso 1: Giro y proceso</h2>
+      <label for="giro">
+        Giro del negocio
+        <input
+          type="text"
+          id="giro"
+          name="giro"
+          placeholder="Ej. Manufactura ligera, Distribuidora, Clínica"
+          value="{{ valores.get('giro', '') }}"
+          pattern=".*\S.*"
+          title="Ingresa al menos un carácter visible"
+          required
+        >
+      </label>
+
+      <label for="proceso">
+        Proceso con fuga operativa
+        <input
+          type="text"
+          id="proceso"
+          name="proceso"
+          placeholder="Ej. Conciliación manual de facturas"
+          value="{{ valores.get('proceso', '') }}"
+          pattern=".*\S.*"
+          title="Ingresa al menos un carácter visible"
+          required
+        >
+      </label>
+
+      <div class="wizard-actions">
+        <a href="/" role="button" class="secondary outline">Cancelar</a>
+        <button type="button" data-next="2">Siguiente</button>
+      </div>
+    </section>
+
+    <section class="wizard-panel" data-step="2" hidden>
+      <h2>Paso 2: Frecuencia, tiempo y costo por hora</h2>
+      <label for="frecuencia_semanal">
+        Frecuencia semanal (incidentes por semana)
+        <input
+          type="number"
+          id="frecuencia_semanal"
+          name="frecuencia_semanal"
+          step="any"
+          min="0.01"
+          placeholder="Ej. 10"
+          value="{{ valores.get('frecuencia_semanal', '') }}"
+          required
+        >
+      </label>
+
+      <label for="minutos_por_incidente">
+        Minutos por incidente
+        <input
+          type="number"
+          id="minutos_por_incidente"
+          name="minutos_por_incidente"
+          step="any"
+          min="0.01"
+          placeholder="Ej. 30"
+          value="{{ valores.get('minutos_por_incidente', '') }}"
+          required
+        >
+      </label>
+
+      <label for="costo_hora_estimado_mxn">
+        Costo hora estimado (MXN)
+        <input
+          type="number"
+          id="costo_hora_estimado_mxn"
+          name="costo_hora_estimado_mxn"
+          step="any"
+          min="0.01"
+          placeholder="Ej. 250"
+          value="{{ valores.get('costo_hora_estimado_mxn', '') }}"
+          required
+        >
+      </label>
+
+      <div class="preview-box" id="calculo-preview" aria-live="polite">
+        <small>Estimación preliminar:</small>
+        <div>
+          <strong>Horas/mes:</strong> <span id="preview-horas">0.00 h</span>
+          &nbsp;|&nbsp;
+          <strong>Pérdida mensual:</strong> <span id="preview-perdida">$0.00 MXN</span>
+        </div>
+      </div>
+
+      <div class="wizard-actions">
+        <button type="button" class="secondary outline" data-prev="1">Anterior</button>
+        <button type="button" data-next="3">Siguiente</button>
+      </div>
+    </section>
+
+    <section class="wizard-panel" data-step="3" hidden>
+      <h2>Paso 3: Responsable y accesibilidad de datos</h2>
+      <label for="responsable">
+        Responsable del proceso
+        <input
+          type="text"
+          id="responsable"
+          name="responsable"
+          placeholder="Ej. Laura Gómez (Operaciones)"
+          value="{{ valores.get('responsable', '') }}"
+          pattern=".*\S.*"
+          title="Ingresa al menos un carácter visible"
+          required
+        >
+      </label>
+
+      <label for="tiene_datos_accesibles">
+        <input
+          type="checkbox"
+          id="tiene_datos_accesibles"
+          name="tiene_datos_accesibles"
+          value="true"
+          {% if valores.get('tiene_datos_accesibles') %}checked{% endif %}
+        >
+        Tiene datos accesibles (hojas de cálculo, ERP, CRM o registros digitales)
+      </label>
+
+      <div class="wizard-actions">
+        <button type="button" class="secondary outline" data-prev="2">Anterior</button>
+        <button type="submit">Guardar fuga</button>
+      </div>
+    </section>
+  </form>
+</article>
+
+<script>
+  (function () {
+    const form = document.getElementById("wizard-form");
+    if (!form) return;
+
+    const panels = Array.from(form.querySelectorAll(".wizard-panel"));
+    const pills = Array.from(document.querySelectorAll(".wizard-step-pill"));
+
+    function showStep(stepNumber) {
+      panels.forEach((panel) => {
+        panel.hidden = panel.dataset.step !== String(stepNumber);
+      });
+      pills.forEach((pill) => {
+        pill.classList.toggle("active", pill.dataset.pill === String(stepNumber));
+      });
+    }
+
+    function validateStep(stepNumber) {
+      const panel = form.querySelector(`.wizard-panel[data-step="${stepNumber}"]`);
+      const inputs = Array.from(panel.querySelectorAll("input"));
+      for (const input of inputs) {
+        if (!input.checkValidity()) {
+          input.reportValidity();
+          return false;
+        }
+      }
+      return true;
+    }
+
+    form.querySelectorAll("[data-next]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const current = btn.closest(".wizard-panel").dataset.step;
+        if (validateStep(current)) {
+          showStep(btn.dataset.next);
+        }
+      });
+    });
+
+    form.querySelectorAll("[data-prev]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        showStep(btn.dataset.prev);
+      });
+    });
+
+    const freqInput = document.getElementById("frecuencia_semanal");
+    const minInput = document.getElementById("minutos_por_incidente");
+    const costoInput = document.getElementById("costo_hora_estimado_mxn");
+    const previewHoras = document.getElementById("preview-horas");
+    const previewPerdida = document.getElementById("preview-perdida");
+
+    function updatePreview() {
+      const freq = parseFloat(freqInput.value) || 0;
+      const mins = parseFloat(minInput.value) || 0;
+      const costo = parseFloat(costoInput.value) || 0;
+      const horasMes = (freq * mins / 60) * 4.33;
+      const perdida = horasMes * costo;
+      previewHoras.textContent = `${horasMes.toFixed(2)} h`;
+      previewPerdida.textContent = `$${perdida.toLocaleString("es-MX", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })} MXN`;
+    }
+
+    [freqInput, minInput, costoInput].forEach((el) => {
+      el.addEventListener("input", updatePreview);
+    });
+    updatePreview();
+  })();
+</script>
+{% endblock %}
