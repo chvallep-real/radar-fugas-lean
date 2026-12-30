@@ -35,6 +35,48 @@
       {% endif %}
     </p>
   </article>
+  <article class="kpi-card">
+    <div class="kpi-label">Semáforo de viabilidad</div>
+    <p class="kpi-value" style="font-size: 1.05rem; margin-top: 0.35rem;">
+      <span class="badge badge-{{ semaforo.color | lower }}">{{ semaforo.etiqueta }}</span>
+    </p>
+  </article>
+</section>
+
+<section aria-label="Ficha A.I.R.E.">
+  <div class="aire-header">
+    <h2>Ficha A.I.R.E.</h2>
+    {% if ficha_aire.redisenar.revision_humana_obligatoria %}
+      <span class="badge badge-human">Revisión humana obligatoria</span>
+    {% endif %}
+  </div>
+  <div class="aire-grid">
+    <article class="aire-card">
+      <h3>A · Analizar</h3>
+      <p style="margin-bottom: 0;">{{ ficha_aire.analizar.resumen }}</p>
+    </article>
+    <article class="aire-card">
+      <h3>I · Identificar</h3>
+      <p style="margin-bottom: 0.5rem;">
+        <span class="badge badge-{{ ficha_aire.identificar.semaforo_color | lower }}">
+          {{ ficha_aire.identificar.semaforo_etiqueta }}
+        </span>
+      </p>
+      <p style="margin-bottom: 0;">{{ ficha_aire.identificar.razon }}</p>
+    </article>
+    <article class="aire-card">
+      <h3>R · Rediseñar</h3>
+      <p style="margin-bottom: 0.5rem;">{{ ficha_aire.redisenar.propuesta }}</p>
+      <small>
+        <strong>Responsable:</strong> {{ ficha_aire.redisenar.responsable }} ·
+        <strong>Revisión humana obligatoria:</strong> Sí
+      </small>
+    </article>
+    <article class="aire-card">
+      <h3>E · Ejecutar</h3>
+      <p style="margin-bottom: 0;">{{ ficha_aire.ejecutar.metrica_exito }}</p>
+    </article>
+  </div>
 </section>
 
 <article>
