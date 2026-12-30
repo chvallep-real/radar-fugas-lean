@@ -13,6 +13,13 @@ def test_enmascara_correo_electronico():
     assert res.tipos_detectados == ["EMAIL"]
 
 
+def test_enmascara_correo_con_apostrofo():
+    res = sanitize_text("Contactar a o'connor@empresa.mx y 'maria@pyme.mx'")
+    assert res.texto_sanitizado == "Contactar a [EMAIL_OCULTO] y '[EMAIL_OCULTO]'"
+    assert res.conteo_por_tipo == {"EMAIL": 2}
+    assert "o'connor" not in res.texto_sanitizado
+
+
 @pytest.mark.parametrize(
     "telefono",
     [
