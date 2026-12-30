@@ -70,6 +70,13 @@ def test_crear_y_ver_detalle_caso(client: TestClient):
     # perdida_mensual_mxn = 21.65 * 250 = $5,412.50 MXN
     assert "21.65 h" in res_detail.text
     assert "$5,412.50 MXN" in res_detail.text
+    assert "Ficha A.I.R.E." in res_detail.text
+    assert "Revisión humana obligatoria" in res_detail.text
+    assert "A · Analizar" in res_detail.text
+    assert "I · Identificar" in res_detail.text
+    assert "R · Rediseñar" in res_detail.text
+    assert "E · Ejecutar" in res_detail.text
+    assert "VERDE — Candidato a agente supervisado (M1)" in res_detail.text
 
 
 def test_listado_y_totales_en_dashboard(client: TestClient):
@@ -104,6 +111,9 @@ def test_listado_y_totales_en_dashboard(client: TestClient):
     # Total: 30.31 h -> $7,794.00 MXN
     assert "30.31 h" in res.text
     assert "$7,794.00 MXN" in res.text
+    assert "Semáforo" in res.text
+    assert ">VERDE<" in res.text
+    assert ">ROJO<" in res.text
 
 
 def test_detalle_caso_inexistente_retorna_404(client: TestClient):

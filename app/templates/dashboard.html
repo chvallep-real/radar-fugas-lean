@@ -8,7 +8,6 @@
     <h1>Tablero Ejecutivo</h1>
     <p class="secondary" style="margin: 0;">Línea base mensual de pérdidas operativas capturadas.</p>
   </div>
-  <a href="/captura" role="button">+ Nueva fuga</a>
 </div>
 
 <section class="kpi-grid" aria-label="Resumen ejecutivo">
@@ -39,6 +38,7 @@
           <th scope="col">Responsable</th>
           <th scope="col">Horas / mes</th>
           <th scope="col">Pérdida mensual</th>
+          <th scope="col">Semáforo</th>
           <th scope="col">Datos accesibles</th>
           <th scope="col">Acción</th>
         </tr>
@@ -52,6 +52,10 @@
           <td>{{ fuga.responsable }}</td>
           <td>{{ fuga.horas_mes | horas }}</td>
           <td><strong>{{ fuga.perdida_mensual_mxn | mxn }}</strong></td>
+          <td>
+            {% set sem = semaforos[fuga.id] %}
+            <span class="badge badge-{{ sem.color | lower }}" title="{{ sem.etiqueta }}">{{ sem.color }}</span>
+          </td>
           <td>
             {% if fuga.tiene_datos_accesibles %}
               <span class="badge badge-yes">Sí</span>

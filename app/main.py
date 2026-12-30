@@ -17,6 +17,7 @@ from app.models import (
     init_db,
     list_fugas,
 )
+from app.services.baseline import clasificar_semaforo, evaluar_fuga
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -58,12 +59,14 @@ def _verify_same_origin(request: Request) -> None:
 def dashboard(request: Request) -> HTMLResponse:
     fugas = list_fugas(_db_path_for(request))
     resumen = calcular_resumen(fugas)
+    semaforos = {fuga.id: clasificar_semaforo(fuga) for fuga in fugas}
     return templates.TemplateResponse(
         request=request,
         name="dashboard.html",
         context={
             "fugas": fugas,
             "resumen": resumen,
+            "semaforos": semaforos,
         },
     )
 
@@ -124,8 +127,13 @@ def detalle_caso(request: Request, caso_id: int) -> HTMLResponse:
     fuga = get_fuga(caso_id, _db_path_for(request))
     if fuga is None:
         raise HTTPException(status_code=404, detail="Caso no encontrado")
+    evaluacion = evaluar_fuga(fuga)
     return templates.TemplateResponse(
         request=request,
         name="detalle.html",
-        context={"fuga": fuga},
+        context={
+            "fuga": fuga,
+            "semaforo": evaluacion.semaforo,
+            "ficha_aire": evaluacion.ficha_aire,
+        },
     )
