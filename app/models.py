@@ -4,6 +4,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
@@ -40,6 +41,9 @@ class FugaCreate(BaseModel):
 class Fuga(FugaCreate):
     id: int
     created_at: str
+    giro: str
+    proceso: str
+    responsable: str
 
     @computed_field
     @property
@@ -58,6 +62,33 @@ class ResumenTablero(BaseModel):
     total_perdida_mensual_mxn: float
 
 
+AuditAction = Literal["CREACION", "APROBADO_HUMANO", "RECHAZADO_HUMANO", "PII_ENMASCARADA"]
+
+
+class AuditLog(BaseModel):
+    id: int
+    caso_id: int
+    accion: AuditAction
+    actor: str
+    detalle: str
+    created_at: str
+
+
+class DecisionCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    accion: Literal["APROBADO_HUMANO", "RECHAZADO_HUMANO"]
+    actor: str = Field(..., min_length=1, max_length=260)
+    detalle: str = Field(default="", max_length=500)
+
+    @field_validator("actor", "detalle", mode="before")
+    @classmethod
+    def _strip_decision_text(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+
 def get_db_path(db_path: Path | str | None = None) -> Path:
     if db_path is not None:
         return Path(db_path)
@@ -70,6 +101,7 @@ def get_connection(db_path: Path | str | None = None) -> sqlite3.Connection:
         resolved.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(resolved)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
@@ -87,6 +119,19 @@ def init_db(db_path: Path | str | None = None) -> None:
                 responsable TEXT NOT NULL,
                 tiene_datos_accesibles INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                caso_id INTEGER NOT NULL,
+                accion TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                detalle TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (caso_id) REFERENCES fugas(id) ON DELETE CASCADE
             )
             """
         )
@@ -143,6 +188,54 @@ def create_fuga(data: FugaCreate, db_path: Path | str | None = None) -> Fuga:
     return Fuga(id=fuga_id, created_at=created_at, **data.model_dump())
 
 
+def create_fuga_with_audit(
+    data: FugaCreate,
+    audit_entries: list[tuple[AuditAction, str, str]],
+    db_path: Path | str | None = None,
+) -> Fuga:
+    init_db(db_path)
+    created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with get_connection(db_path) as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO fugas (
+                giro,
+                proceso,
+                frecuencia_semanal,
+                minutos_por_incidente,
+                costo_hora_estimado_mxn,
+                responsable,
+                tiene_datos_accesibles,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                data.giro,
+                data.proceso,
+                data.frecuencia_semanal,
+                data.minutos_por_incidente,
+                data.costo_hora_estimado_mxn,
+                data.responsable,
+                int(data.tiene_datos_accesibles),
+                created_at,
+            ),
+        )
+        fuga_id = cursor.lastrowid
+        assert fuga_id is not None
+        for accion, actor, detalle in audit_entries:
+            conn.execute(
+                """
+                INSERT INTO audit_logs (caso_id, accion, actor, detalle, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (fuga_id, accion, actor, detalle, created_at),
+            )
+        conn.commit()
+
+    return Fuga(id=fuga_id, created_at=created_at, **data.model_dump())
+
+
 def list_fugas(db_path: Path | str | None = None) -> list[Fuga]:
     init_db(db_path)
     with get_connection(db_path) as conn:
@@ -165,3 +258,88 @@ def calcular_resumen(fugas: list[Fuga]) -> ResumenTablero:
         total_horas_mes=sum(fuga.horas_mes for fuga in fugas),
         total_perdida_mensual_mxn=sum(fuga.perdida_mensual_mxn for fuga in fugas),
     )
+
+
+def _row_to_audit_log(row: sqlite3.Row) -> AuditLog:
+    return AuditLog(
+        id=row["id"],
+        caso_id=row["caso_id"],
+        accion=row["accion"],
+        actor=row["actor"],
+        detalle=row["detalle"],
+        created_at=row["created_at"],
+    )
+
+
+def create_audit_log(
+    caso_id: int,
+    accion: AuditAction,
+    actor: str,
+    detalle: str = "",
+    db_path: Path | str | None = None,
+) -> AuditLog:
+    init_db(db_path)
+    created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with get_connection(db_path) as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO audit_logs (caso_id, accion, actor, detalle, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (caso_id, accion, actor, detalle, created_at),
+        )
+        log_id = cursor.lastrowid
+        conn.commit()
+
+    assert log_id is not None
+    return AuditLog(
+        id=log_id,
+        caso_id=caso_id,
+        accion=accion,
+        actor=actor,
+        detalle=detalle,
+        created_at=created_at,
+    )
+
+
+def create_audit_logs(
+    caso_id: int,
+    entries: list[tuple[AuditAction, str, str]],
+    db_path: Path | str | None = None,
+) -> list[AuditLog]:
+    init_db(db_path)
+    created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    created: list[AuditLog] = []
+    with get_connection(db_path) as conn:
+        for accion, actor, detalle in entries:
+            cursor = conn.execute(
+                """
+                INSERT INTO audit_logs (caso_id, accion, actor, detalle, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (caso_id, accion, actor, detalle, created_at),
+            )
+            log_id = cursor.lastrowid
+            assert log_id is not None
+            created.append(
+                AuditLog(
+                    id=log_id,
+                    caso_id=caso_id,
+                    accion=accion,
+                    actor=actor,
+                    detalle=detalle,
+                    created_at=created_at,
+                )
+            )
+        conn.commit()
+    return created
+
+
+def list_audit_logs(caso_id: int, db_path: Path | str | None = None) -> list[AuditLog]:
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM audit_logs WHERE caso_id = ? ORDER BY id DESC",
+            (caso_id,),
+        ).fetchall()
+    return [_row_to_audit_log(row) for row in rows]

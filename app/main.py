@@ -10,14 +10,19 @@ from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
 from app.models import (
+    AuditAction,
+    DecisionCreate,
     FugaCreate,
     calcular_resumen,
-    create_fuga,
+    create_audit_logs,
+    create_fuga_with_audit,
     get_fuga,
     init_db,
+    list_audit_logs,
     list_fugas,
 )
 from app.services.baseline import clasificar_semaforo, evaluar_fuga
+from app.services.sanitizer import format_pii_summary, sanitize_fields
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -108,26 +113,62 @@ def crear_caso(
         payload = FugaCreate(**valores)
     except ValidationError as exc:
         errores = [err["msg"] for err in exc.errors()]
+        safe_limits = {"giro": 120, "proceso": 200, "responsable": 120}
+        bounded_text = {
+            field: value.strip() if len(value.strip()) <= limit else ""
+            for field, limit in safe_limits.items()
+            for value in [str(valores[field])]
+        }
+        sanitized_valores, _ = sanitize_fields(bounded_text)
+        valores_seguros = {**valores, **sanitized_valores}
         return templates.TemplateResponse(
             request=request,
             name="captura.html",
-            context={"errores": errores, "valores": valores},
+            context={"errores": errores, "valores": valores_seguros},
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
 
-    fuga = create_fuga(payload, _db_path_for(request))
+    sanitized_text, pii_counts = sanitize_fields(
+        {
+            "giro": payload.giro,
+            "proceso": payload.proceso,
+            "responsable": payload.responsable,
+        }
+    )
+    payload = payload.model_copy(update=sanitized_text)
+
+    db_path = _db_path_for(request)
+    audit_entries: list[tuple[AuditAction, str, str]] = [
+        (
+            "CREACION",
+            payload.responsable,
+            f"Caso registrado para proceso «{payload.proceso}».",
+        )
+    ]
+    if pii_counts:
+        audit_entries.append(("PII_ENMASCARADA", "sistema", format_pii_summary(pii_counts)))
+
+    fuga = create_fuga_with_audit(payload, audit_entries, db_path)
+    redirect_url = f"/casos/{fuga.id}?pii_enmascarada=1" if pii_counts else f"/casos/{fuga.id}"
+
     return RedirectResponse(
-        url=f"/casos/{fuga.id}",
+        url=redirect_url,
         status_code=status.HTTP_303_SEE_OTHER,
     )
 
 
 @app.get("/casos/{caso_id}", response_class=HTMLResponse)
 def detalle_caso(request: Request, caso_id: int) -> HTMLResponse:
-    fuga = get_fuga(caso_id, _db_path_for(request))
+    db_path = _db_path_for(request)
+    fuga = get_fuga(caso_id, db_path)
     if fuga is None:
         raise HTTPException(status_code=404, detail="Caso no encontrado")
     evaluacion = evaluar_fuga(fuga)
+    audit_logs = list_audit_logs(caso_id, db_path)
+    pii_enmascarada = (
+        request.query_params.get("pii_enmascarada") == "1"
+        or any(log.accion == "PII_ENMASCARADA" for log in audit_logs)
+    )
     return templates.TemplateResponse(
         request=request,
         name="detalle.html",
@@ -135,5 +176,65 @@ def detalle_caso(request: Request, caso_id: int) -> HTMLResponse:
             "fuga": fuga,
             "semaforo": evaluacion.semaforo,
             "ficha_aire": evaluacion.ficha_aire,
+            "audit_logs": audit_logs,
+            "pii_enmascarada": pii_enmascarada,
+            "decision_errores": [],
         },
+    )
+
+
+@app.post("/casos/{caso_id}/decision", response_class=HTMLResponse)
+def registrar_decision_humana(
+    request: Request,
+    caso_id: int,
+    accion: str = Form(...),
+    actor: str = Form(...),
+    detalle: str = Form(""),
+):
+    _verify_same_origin(request)
+    db_path = _db_path_for(request)
+    fuga = get_fuga(caso_id, db_path)
+    if fuga is None:
+        raise HTTPException(status_code=404, detail="Caso no encontrado")
+
+    try:
+        decision = DecisionCreate(
+            accion=accion,
+            actor=actor,
+            detalle=detalle,
+        )
+    except ValidationError as exc:
+        evaluacion = evaluar_fuga(fuga)
+        audit_logs = list_audit_logs(caso_id, db_path)
+        return templates.TemplateResponse(
+            request=request,
+            name="detalle.html",
+            context={
+                "fuga": fuga,
+                "semaforo": evaluacion.semaforo,
+                "ficha_aire": evaluacion.ficha_aire,
+                "audit_logs": audit_logs,
+                "pii_enmascarada": any(log.accion == "PII_ENMASCARADA" for log in audit_logs),
+                "decision_errores": [err["msg"] for err in exc.errors()],
+            },
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+
+    sanitized_text, pii_counts = sanitize_fields(
+        {"actor": decision.actor, "detalle": decision.detalle}
+    )
+    decision = decision.model_copy(update=sanitized_text)
+
+    audit_entries: list[tuple[AuditAction, str, str]] = [
+        (decision.accion, decision.actor, decision.detalle)
+    ]
+    if pii_counts:
+        audit_entries.append(("PII_ENMASCARADA", "sistema", format_pii_summary(pii_counts)))
+
+    create_audit_logs(caso_id=caso_id, entries=audit_entries, db_path=db_path)
+    redirect_url = f"/casos/{caso_id}?pii_enmascarada=1" if pii_counts else f"/casos/{caso_id}"
+
+    return RedirectResponse(
+        url=redirect_url,
+        status_code=status.HTTP_303_SEE_OTHER,
     )
