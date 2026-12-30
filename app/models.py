@@ -78,7 +78,7 @@ class DecisionCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     accion: Literal["APROBADO_HUMANO", "RECHAZADO_HUMANO"]
-    actor: str = Field(..., min_length=1, max_length=120)
+    actor: str = Field(..., min_length=1, max_length=260)
     detalle: str = Field(default="", max_length=500)
 
     @field_validator("actor", "detalle", mode="before")

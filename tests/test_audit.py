@@ -215,3 +215,37 @@ def test_error_validacion_enmascara_pii_en_formulario_422(db_and_client):
     assert "5512345678" not in res.text
     assert "[EMAIL_OCULTO]" in res.text
     assert "[TEL_OCULTO]" in res.text
+
+
+def test_decision_acepta_responsable_autocompletado_expandido_por_pii(db_and_client):
+    db_path, client = db_and_client
+    responsable_120 = ("r" * 109) + " 5512345678"
+    assert len(responsable_120) == 120
+    payload = {
+        "giro": "Servicios",
+        "proceso": "Seguimiento de cobranza",
+        "frecuencia_semanal": "8",
+        "minutos_por_incidente": "20",
+        "costo_hora_estimado_mxn": "200",
+        "responsable": responsable_120,
+        "tiene_datos_accesibles": "true",
+    }
+    res = client.post("/casos", data=payload, follow_redirects=False)
+    assert res.status_code == 303
+
+    fuga = get_fuga(1, db_path)
+    assert fuga is not None
+    assert len(fuga.responsable) > 120
+
+    res_decision = client.post(
+        "/casos/1/decision",
+        data={
+            "accion": "APROBADO_HUMANO",
+            "actor": fuga.responsable,
+            "detalle": "Aprobado con responsable autocompletado",
+        },
+        follow_redirects=False,
+    )
+    assert res_decision.status_code == 303
+    logs = list_audit_logs(1, db_path)
+    assert logs[0].accion == "APROBADO_HUMANO"
