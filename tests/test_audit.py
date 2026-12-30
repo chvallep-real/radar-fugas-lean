@@ -196,3 +196,22 @@ def test_proceso_de_200_caracteres_con_telefono_se_guarda_y_lee_tras_enmascarar(
     assert detail.status_code == 200
     assert "[TEL_OCULTO]" in detail.text
     assert "5512345678" not in detail.text
+
+
+def test_error_validacion_enmascara_pii_en_formulario_422(db_and_client):
+    _db_path, client = db_and_client
+    payload = {
+        "giro": "Servicios",
+        "proceso": "Cobranza con ana@cliente.mx",
+        "frecuencia_semanal": "0",
+        "minutos_por_incidente": "20",
+        "costo_hora_estimado_mxn": "200",
+        "responsable": "Carlos 5512345678",
+        "tiene_datos_accesibles": "true",
+    }
+    res = client.post("/casos", data=payload, follow_redirects=False)
+    assert res.status_code == 422
+    assert "ana@cliente.mx" not in res.text
+    assert "5512345678" not in res.text
+    assert "[EMAIL_OCULTO]" in res.text
+    assert "[TEL_OCULTO]" in res.text

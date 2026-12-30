@@ -113,10 +113,18 @@ def crear_caso(
         payload = FugaCreate(**valores)
     except ValidationError as exc:
         errores = [err["msg"] for err in exc.errors()]
+        safe_limits = {"giro": 120, "proceso": 200, "responsable": 120}
+        bounded_text = {
+            field: value.strip() if len(value.strip()) <= limit else ""
+            for field, limit in safe_limits.items()
+            for value in [str(valores[field])]
+        }
+        sanitized_valores, _ = sanitize_fields(bounded_text)
+        valores_seguros = {**valores, **sanitized_valores}
         return templates.TemplateResponse(
             request=request,
             name="captura.html",
-            context={"errores": errores, "valores": valores},
+            context={"errores": errores, "valores": valores_seguros},
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
 
