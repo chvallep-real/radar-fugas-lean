@@ -188,6 +188,54 @@ def create_fuga(data: FugaCreate, db_path: Path | str | None = None) -> Fuga:
     return Fuga(id=fuga_id, created_at=created_at, **data.model_dump())
 
 
+def create_fuga_with_audit(
+    data: FugaCreate,
+    audit_entries: list[tuple[AuditAction, str, str]],
+    db_path: Path | str | None = None,
+) -> Fuga:
+    init_db(db_path)
+    created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with get_connection(db_path) as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO fugas (
+                giro,
+                proceso,
+                frecuencia_semanal,
+                minutos_por_incidente,
+                costo_hora_estimado_mxn,
+                responsable,
+                tiene_datos_accesibles,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                data.giro,
+                data.proceso,
+                data.frecuencia_semanal,
+                data.minutos_por_incidente,
+                data.costo_hora_estimado_mxn,
+                data.responsable,
+                int(data.tiene_datos_accesibles),
+                created_at,
+            ),
+        )
+        fuga_id = cursor.lastrowid
+        assert fuga_id is not None
+        for accion, actor, detalle in audit_entries:
+            conn.execute(
+                """
+                INSERT INTO audit_logs (caso_id, accion, actor, detalle, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (fuga_id, accion, actor, detalle, created_at),
+            )
+        conn.commit()
+
+    return Fuga(id=fuga_id, created_at=created_at, **data.model_dump())
+
+
 def list_fugas(db_path: Path | str | None = None) -> list[Fuga]:
     init_db(db_path)
     with get_connection(db_path) as conn:
@@ -252,6 +300,39 @@ def create_audit_log(
         detalle=detalle,
         created_at=created_at,
     )
+
+
+def create_audit_logs(
+    caso_id: int,
+    entries: list[tuple[AuditAction, str, str]],
+    db_path: Path | str | None = None,
+) -> list[AuditLog]:
+    init_db(db_path)
+    created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    created: list[AuditLog] = []
+    with get_connection(db_path) as conn:
+        for accion, actor, detalle in entries:
+            cursor = conn.execute(
+                """
+                INSERT INTO audit_logs (caso_id, accion, actor, detalle, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (caso_id, accion, actor, detalle, created_at),
+            )
+            log_id = cursor.lastrowid
+            assert log_id is not None
+            created.append(
+                AuditLog(
+                    id=log_id,
+                    caso_id=caso_id,
+                    accion=accion,
+                    actor=actor,
+                    detalle=detalle,
+                    created_at=created_at,
+                )
+            )
+        conn.commit()
+    return created
 
 
 def list_audit_logs(caso_id: int, db_path: Path | str | None = None) -> list[AuditLog]:

@@ -10,11 +10,12 @@ from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
 from app.models import (
+    AuditAction,
     DecisionCreate,
     FugaCreate,
     calcular_resumen,
-    create_audit_log,
-    create_fuga,
+    create_audit_logs,
+    create_fuga_with_audit,
     get_fuga,
     init_db,
     list_audit_logs,
@@ -129,24 +130,18 @@ def crear_caso(
     payload = payload.model_copy(update=sanitized_text)
 
     db_path = _db_path_for(request)
-    fuga = create_fuga(payload, db_path)
-    create_audit_log(
-        caso_id=fuga.id,
-        accion="CREACION",
-        actor=fuga.responsable,
-        detalle=f"Caso registrado para proceso «{fuga.proceso}».",
-        db_path=db_path,
-    )
-    redirect_url = f"/casos/{fuga.id}"
-    if pii_counts:
-        create_audit_log(
-            caso_id=fuga.id,
-            accion="PII_ENMASCARADA",
-            actor="sistema",
-            detalle=format_pii_summary(pii_counts),
-            db_path=db_path,
+    audit_entries: list[tuple[AuditAction, str, str]] = [
+        (
+            "CREACION",
+            payload.responsable,
+            f"Caso registrado para proceso «{payload.proceso}».",
         )
-        redirect_url = f"/casos/{fuga.id}?pii_enmascarada=1"
+    ]
+    if pii_counts:
+        audit_entries.append(("PII_ENMASCARADA", "sistema", format_pii_summary(pii_counts)))
+
+    fuga = create_fuga_with_audit(payload, audit_entries, db_path)
+    redirect_url = f"/casos/{fuga.id}?pii_enmascarada=1" if pii_counts else f"/casos/{fuga.id}"
 
     return RedirectResponse(
         url=redirect_url,
@@ -222,23 +217,14 @@ def registrar_decision_humana(
     )
     decision = decision.model_copy(update=sanitized_text)
 
-    create_audit_log(
-        caso_id=caso_id,
-        accion=decision.accion,
-        actor=decision.actor,
-        detalle=decision.detalle,
-        db_path=db_path,
-    )
-    redirect_url = f"/casos/{caso_id}"
+    audit_entries: list[tuple[AuditAction, str, str]] = [
+        (decision.accion, decision.actor, decision.detalle)
+    ]
     if pii_counts:
-        create_audit_log(
-            caso_id=caso_id,
-            accion="PII_ENMASCARADA",
-            actor="sistema",
-            detalle=format_pii_summary(pii_counts),
-            db_path=db_path,
-        )
-        redirect_url = f"/casos/{caso_id}?pii_enmascarada=1"
+        audit_entries.append(("PII_ENMASCARADA", "sistema", format_pii_summary(pii_counts)))
+
+    create_audit_logs(caso_id=caso_id, entries=audit_entries, db_path=db_path)
+    redirect_url = f"/casos/{caso_id}?pii_enmascarada=1" if pii_counts else f"/casos/{caso_id}"
 
     return RedirectResponse(
         url=redirect_url,
