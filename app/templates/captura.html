@@ -29,7 +29,7 @@
 </div>
 
 <article>
-  <form id="wizard-form" method="post" action="/casos">
+  <form id="wizard-form" method="post" action="/casos" hx-boost="false">
     <section class="wizard-panel" data-step="1">
       <h2>Paso 1: Giro y proceso</h2>
       <label for="giro">
@@ -40,6 +40,8 @@
           name="giro"
           placeholder="Ej. Manufactura ligera, Distribuidora, Clínica"
           value="{{ valores.get('giro', '') }}"
+          pattern=".*\S.*"
+          title="Ingresa al menos un carácter visible"
           required
         >
       </label>
@@ -52,6 +54,8 @@
           name="proceso"
           placeholder="Ej. Conciliación manual de facturas"
           value="{{ valores.get('proceso', '') }}"
+          pattern=".*\S.*"
+          title="Ingresa al menos un carácter visible"
           required
         >
       </label>
@@ -131,6 +135,8 @@
           name="responsable"
           placeholder="Ej. Laura Gómez (Operaciones)"
           value="{{ valores.get('responsable', '') }}"
+          pattern=".*\S.*"
+          title="Ingresa al menos un carácter visible"
           required
         >
       </label>

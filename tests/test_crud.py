@@ -122,3 +122,19 @@ def test_crear_caso_invalido_retorna_422(client: TestClient):
     }
     res = client.post("/casos", data=payload, follow_redirects=False)
     assert res.status_code == 422
+    assert "Revisa los datos capturados:" in res.text
+
+
+def test_crear_caso_responsable_solo_espacios_retorna_422(client: TestClient):
+    payload = {
+        "giro": "Servicios",
+        "proceso": "Reporte semanal",
+        "frecuencia_semanal": "5",
+        "minutos_por_incidente": "15",
+        "costo_hora_estimado_mxn": "200",
+        "responsable": "   ",
+    }
+    res = client.post("/casos", data=payload, follow_redirects=False)
+    assert res.status_code == 422
+    assert "Revisa los datos capturados:" in res.text
+    assert 'hx-boost="false"' in res.text
