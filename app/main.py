@@ -25,6 +25,7 @@ from app.models import (
     init_db,
     list_audit_logs,
     list_fugas,
+    update_fuga_with_audit,
 )
 from app.services.baseline import clasificar_semaforo, evaluar_fuga
 from app.services.sanitizer import format_pii_summary, sanitize_fields, sanitize_text
@@ -86,6 +87,141 @@ def _merge_pii_counts(*count_maps: dict[str, int]) -> dict[str, int]:
         if total > 0:
             merged[pii_type] = total
     return merged
+
+
+_EDITABLE_FIELDS: tuple[str, ...] = (
+    "giro",
+    "proceso",
+    "frecuencia_semanal",
+    "minutos_por_incidente",
+    "costo_hora_estimado_mxn",
+    "responsable",
+    "tiene_datos_accesibles",
+)
+
+
+def _process_fuga_form(
+    valores: dict[str, object],
+    pii_state: str,
+    *,
+    extra_text_limits: dict[str, int] | None = None,
+) -> tuple[FugaCreate | None, dict[str, int], list[str], dict[str, object], str]:
+    prior_state = _decode_pii_state(pii_state)
+    text_limits = {**_FUGA_TEXT_LIMITS, **(extra_text_limits or {})}
+
+    preserved_fields: dict[str, str] = {}
+    preserved_counts: dict[str, dict[str, int]] = {}
+    preserved_baselines: dict[str, dict[str, int]] = {}
+    effective_limits: dict[str, int] = dict(text_limits)
+    validation_valores = {k: v for k, v in valores.items() if k in _EDITABLE_FIELDS}
+    extra_errors: list[str] = []
+
+    for field, limit in text_limits.items():
+        stripped = str(valores.get(field, "")).strip()
+        entry = prior_state.get(field)
+        if isinstance(entry, dict) and isinstance(entry.get("c"), dict):
+            prior_counts = entry["c"]
+            prior_baselines = entry.get("b") if isinstance(entry.get("b"), dict) else {}
+            prior_excess = max(0, int(entry.get("x", 0))) if isinstance(entry.get("x"), int) else 0
+            if entry.get("h") == _hash_text(stripped):
+                preserved_fields[field] = stripped
+                preserved_counts[field] = {
+                    k: int(v)
+                    for k, v in prior_counts.items()
+                    if k in _PII_PLACEHOLDERS and int(v) > 0
+                }
+                preserved_baselines[field] = {
+                    k: int(v)
+                    for k, v in prior_baselines.items()
+                    if k in _PII_PLACEHOLDERS and int(v) > 0
+                }
+                effective_limits[field] = max(limit, len(stripped))
+                if field in _FUGA_TEXT_LIMITS:
+                    validation_valores[field] = "x"
+                continue
+
+            carried = {}
+            for pii_type, placeholder in _PII_PLACEHOLDERS.items():
+                prior_qty = int(prior_counts.get(pii_type, 0))
+                if prior_qty <= 0:
+                    continue
+                baseline_qty = max(0, int(prior_baselines.get(pii_type, 0)))
+                remaining_generated = max(0, stripped.count(placeholder) - baseline_qty)
+                kept = min(prior_qty, remaining_generated)
+                if kept > 0:
+                    carried[pii_type] = kept
+            if carried:
+                preserved_counts[field] = carried
+
+            has_placeholder = any(ph in stripped for ph in _PII_PLACEHOLDERS.values())
+            if prior_excess > 0 and has_placeholder:
+                effective_limits[field] = limit + prior_excess
+                if field in _FUGA_TEXT_LIMITS and 1 <= len(stripped) <= effective_limits[field]:
+                    validation_valores[field] = "x"
+
+        if field not in _FUGA_TEXT_LIMITS and len(stripped) > effective_limits[field]:
+            extra_errors.append(
+                f"El campo {field} no puede exceder {effective_limits[field]} caracteres."
+            )
+
+    errores: list[str] = list(extra_errors)
+    payload: FugaCreate | None = None
+    try:
+        payload = FugaCreate(**validation_valores)
+    except ValidationError as exc:
+        errores = [err["msg"] for err in exc.errors()] + extra_errors
+
+    if errores or payload is None:
+        sanitized_valores: dict[str, str] = {}
+        next_state: dict[str, dict[str, object]] = {}
+        for field, limit in text_limits.items():
+            if field in preserved_fields:
+                sanitized_valores[field] = preserved_fields[field]
+                next_state[field] = {
+                    "h": _hash_text(preserved_fields[field]),
+                    "c": preserved_counts.get(field, {}),
+                    "b": preserved_baselines.get(field, {}),
+                    "x": max(0, len(preserved_fields[field]) - limit),
+                }
+                continue
+            stripped = str(valores.get(field, "")).strip()
+            if len(stripped) > effective_limits[field]:
+                sanitized_valores[field] = ""
+                continue
+            result = sanitize_text(stripped)
+            sanitized_valores[field] = result.texto_sanitizado
+            carried_for_field = preserved_counts.get(field, {})
+            combined = _merge_pii_counts(carried_for_field, result.conteo_por_tipo)
+            excess = max(0, len(result.texto_sanitizado) - limit)
+            if combined or excess > 0:
+                baseline_for_field = {
+                    pii_type: max(
+                        0,
+                        stripped.count(placeholder) - carried_for_field.get(pii_type, 0),
+                    )
+                    for pii_type, placeholder in _PII_PLACEHOLDERS.items()
+                    if stripped.count(placeholder) > carried_for_field.get(pii_type, 0)
+                }
+                next_state[field] = {
+                    "h": _hash_text(result.texto_sanitizado),
+                    "c": combined,
+                    "b": baseline_for_field,
+                    "x": excess,
+                }
+        valores_seguros = {**valores, **sanitized_valores}
+        return None, {}, errores, valores_seguros, _encode_pii_state(next_state)
+
+    fields_to_sanitize = {
+        field: str(valores.get(field, "")).strip()
+        for field in text_limits
+        if field not in preserved_fields
+    }
+    sanitized_new, new_pii_counts = sanitize_fields(fields_to_sanitize)
+    final_text = {**preserved_fields, **sanitized_new}
+    fuga_updates = {k: v for k, v in final_text.items() if k in _FUGA_TEXT_LIMITS}
+    payload = payload.model_copy(update=fuga_updates)
+    pii_counts = _merge_pii_counts(*preserved_counts.values(), new_pii_counts)
+    return payload, pii_counts, [], {**valores, **final_text}, ""
 
 
 @asynccontextmanager
@@ -160,8 +296,7 @@ def crear_caso(
     pii_state: str = Form(""),
 ):
     _verify_same_origin(request)
-    prior_state = _decode_pii_state(pii_state)
-    valores = {
+    valores: dict[str, object] = {
         "giro": giro,
         "proceso": proceso,
         "frecuencia_semanal": frecuencia_semanal,
@@ -170,103 +305,20 @@ def crear_caso(
         "responsable": responsable,
         "tiene_datos_accesibles": tiene_datos_accesibles,
     }
-
-    preserved_fields: dict[str, str] = {}
-    preserved_counts: dict[str, dict[str, int]] = {}
-    preserved_baselines: dict[str, dict[str, int]] = {}
-    validation_valores = dict(valores)
-    for field in _FUGA_TEXT_LIMITS:
-        stripped = str(valores[field]).strip()
-        entry = prior_state.get(field)
-        if not isinstance(entry, dict):
-            continue
-        prior_counts = entry.get("c")
-        if not isinstance(prior_counts, dict):
-            continue
-        prior_baselines = entry.get("b") if isinstance(entry.get("b"), dict) else {}
-        if entry.get("h") == _hash_text(stripped):
-            preserved_fields[field] = stripped
-            preserved_counts[field] = {
-                k: int(v) for k, v in prior_counts.items() if k in _PII_PLACEHOLDERS and int(v) > 0
-            }
-            preserved_baselines[field] = {
-                k: int(v)
-                for k, v in prior_baselines.items()
-                if k in _PII_PLACEHOLDERS and int(v) > 0
-            }
-            validation_valores[field] = "x"
-        else:
-            carried = {}
-            for pii_type, placeholder in _PII_PLACEHOLDERS.items():
-                prior_qty = int(prior_counts.get(pii_type, 0))
-                if prior_qty <= 0:
-                    continue
-                baseline_qty = max(0, int(prior_baselines.get(pii_type, 0)))
-                remaining_generated = max(0, stripped.count(placeholder) - baseline_qty)
-                kept = min(prior_qty, remaining_generated)
-                if kept > 0:
-                    carried[pii_type] = kept
-            if carried:
-                preserved_counts[field] = carried
-
-    try:
-        payload = FugaCreate(**validation_valores)
-    except ValidationError as exc:
-        errores = [err["msg"] for err in exc.errors()]
-        sanitized_valores: dict[str, str] = {}
-        next_state: dict[str, dict[str, object]] = {}
-        for field, limit in _FUGA_TEXT_LIMITS.items():
-            if field in preserved_fields:
-                sanitized_valores[field] = preserved_fields[field]
-                if field in preserved_counts:
-                    next_state[field] = {
-                        "h": _hash_text(preserved_fields[field]),
-                        "c": preserved_counts[field],
-                        "b": preserved_baselines.get(field, {}),
-                    }
-                continue
-            stripped = str(valores[field]).strip()
-            if len(stripped) > limit:
-                sanitized_valores[field] = ""
-                continue
-            result = sanitize_text(stripped)
-            sanitized_valores[field] = result.texto_sanitizado
-            carried_for_field = preserved_counts.get(field, {})
-            combined = _merge_pii_counts(carried_for_field, result.conteo_por_tipo)
-            if combined:
-                baseline_for_field = {
-                    pii_type: max(
-                        0,
-                        stripped.count(placeholder) - carried_for_field.get(pii_type, 0),
-                    )
-                    for pii_type, placeholder in _PII_PLACEHOLDERS.items()
-                    if stripped.count(placeholder) > carried_for_field.get(pii_type, 0)
-                }
-                next_state[field] = {
-                    "h": _hash_text(result.texto_sanitizado),
-                    "c": combined,
-                    "b": baseline_for_field,
-                }
-        valores_seguros = {**valores, **sanitized_valores}
+    payload, pii_counts, errores, valores_seguros, next_pii_state = _process_fuga_form(
+        valores, pii_state
+    )
+    if errores or payload is None:
         return templates.TemplateResponse(
             request=request,
             name="captura.html",
             context={
                 "errores": errores,
                 "valores": valores_seguros,
-                "pii_state": _encode_pii_state(next_state),
+                "pii_state": next_pii_state,
             },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-
-    fields_to_sanitize = {
-        field: getattr(payload, field)
-        for field in _FUGA_TEXT_LIMITS
-        if field not in preserved_fields
-    }
-    sanitized_new, new_pii_counts = sanitize_fields(fields_to_sanitize)
-    payload = payload.model_copy(update={**preserved_fields, **sanitized_new})
-    pii_counts = _merge_pii_counts(*preserved_counts.values(), new_pii_counts)
 
     db_path = _db_path_for(request)
     audit_entries: list[tuple[AuditAction, str, str]] = [
@@ -282,6 +334,123 @@ def crear_caso(
     fuga = create_fuga_with_audit(payload, audit_entries, db_path)
     redirect_url = f"/casos/{fuga.id}?pii_enmascarada=1" if pii_counts else f"/casos/{fuga.id}"
 
+    return RedirectResponse(
+        url=redirect_url,
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
+@app.get("/casos/{caso_id}/editar", response_class=HTMLResponse)
+def editar_caso_vista(request: Request, caso_id: int) -> HTMLResponse:
+    db_path = _db_path_for(request)
+    fuga = get_fuga(caso_id, db_path)
+    if fuga is None:
+        raise HTTPException(status_code=404, detail="Caso no encontrado")
+
+    initial_state: dict[str, dict[str, object]] = {}
+    for field, limit in _FUGA_TEXT_LIMITS.items():
+        current = str(getattr(fuga, field))
+        if len(current) > limit:
+            initial_state[field] = {
+                "h": _hash_text(current),
+                "c": {},
+                "b": {},
+                "x": len(current) - limit,
+            }
+
+    return templates.TemplateResponse(
+        request=request,
+        name="editar.html",
+        context={
+            "fuga": fuga,
+            "errores": [],
+            "valores": {
+                "giro": fuga.giro,
+                "proceso": fuga.proceso,
+                "frecuencia_semanal": fuga.frecuencia_semanal,
+                "minutos_por_incidente": fuga.minutos_por_incidente,
+                "costo_hora_estimado_mxn": fuga.costo_hora_estimado_mxn,
+                "responsable": fuga.responsable,
+                "tiene_datos_accesibles": fuga.tiene_datos_accesibles,
+                "actor": "",
+            },
+            "pii_state": _encode_pii_state(initial_state),
+        },
+    )
+
+
+@app.post("/casos/{caso_id}/editar", response_class=HTMLResponse)
+def editar_caso(
+    request: Request,
+    caso_id: int,
+    giro: str = Form(...),
+    proceso: str = Form(...),
+    frecuencia_semanal: float = Form(...),
+    minutos_por_incidente: float = Form(...),
+    costo_hora_estimado_mxn: float = Form(...),
+    responsable: str = Form(...),
+    tiene_datos_accesibles: bool = Form(False),
+    actor: str = Form(""),
+    pii_state: str = Form(""),
+):
+    _verify_same_origin(request)
+    db_path = _db_path_for(request)
+    fuga_actual = get_fuga(caso_id, db_path)
+    if fuga_actual is None:
+        raise HTTPException(status_code=404, detail="Caso no encontrado")
+
+    valores: dict[str, object] = {
+        "giro": giro,
+        "proceso": proceso,
+        "frecuencia_semanal": frecuencia_semanal,
+        "minutos_por_incidente": minutos_por_incidente,
+        "costo_hora_estimado_mxn": costo_hora_estimado_mxn,
+        "responsable": responsable,
+        "tiene_datos_accesibles": tiene_datos_accesibles,
+        "actor": actor,
+    }
+    payload, pii_counts, errores, valores_seguros, next_pii_state = _process_fuga_form(
+        valores,
+        pii_state,
+        extra_text_limits={"actor": 260},
+    )
+    if errores or payload is None:
+        return templates.TemplateResponse(
+            request=request,
+            name="editar.html",
+            context={
+                "fuga": fuga_actual,
+                "errores": errores,
+                "valores": valores_seguros,
+                "pii_state": next_pii_state,
+            },
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+
+    changed_fields = [
+        field
+        for field in _EDITABLE_FIELDS
+        if getattr(fuga_actual, field) != getattr(payload, field)
+    ]
+    actor_final = str(valores_seguros.get("actor", "")).strip() or payload.responsable
+    if changed_fields:
+        detalle_edicion = f"Campos modificados: {', '.join(changed_fields)}."
+    else:
+        detalle_edicion = "Edición guardada sin cambios en los campos."
+    if pii_counts:
+        detalle_edicion = f"{detalle_edicion} {format_pii_summary(pii_counts)}."
+
+    audit_entries: list[tuple[AuditAction, str, str]] = [
+        ("EDICION", actor_final, detalle_edicion)
+    ]
+    if pii_counts:
+        audit_entries.append(("PII_ENMASCARADA", "sistema", format_pii_summary(pii_counts)))
+
+    updated = update_fuga_with_audit(caso_id, payload, audit_entries, db_path)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Caso no encontrado")
+
+    redirect_url = f"/casos/{caso_id}?pii_enmascarada=1" if pii_counts else f"/casos/{caso_id}"
     return RedirectResponse(
         url=redirect_url,
         status_code=status.HTTP_303_SEE_OTHER,

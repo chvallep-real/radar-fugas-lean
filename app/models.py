@@ -62,7 +62,13 @@ class ResumenTablero(BaseModel):
     total_perdida_mensual_mxn: float
 
 
-AuditAction = Literal["CREACION", "APROBADO_HUMANO", "RECHAZADO_HUMANO", "PII_ENMASCARADA"]
+AuditAction = Literal[
+    "CREACION",
+    "EDICION",
+    "APROBADO_HUMANO",
+    "RECHAZADO_HUMANO",
+    "PII_ENMASCARADA",
+]
 
 
 class AuditLog(BaseModel):
@@ -230,6 +236,58 @@ def create_fuga_with_audit(
                 VALUES (?, ?, ?, ?, ?)
                 """,
                 (fuga_id, accion, actor, detalle, created_at),
+            )
+        conn.commit()
+
+    return Fuga(id=fuga_id, created_at=created_at, **data.model_dump())
+
+
+def update_fuga_with_audit(
+    fuga_id: int,
+    data: FugaCreate,
+    audit_entries: list[tuple[AuditAction, str, str]],
+    db_path: Path | str | None = None,
+) -> Fuga | None:
+    init_db(db_path)
+    updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with get_connection(db_path) as conn:
+        existing = conn.execute(
+            "SELECT created_at FROM fugas WHERE id = ?",
+            (fuga_id,),
+        ).fetchone()
+        if existing is None:
+            return None
+        created_at = existing["created_at"]
+        conn.execute(
+            """
+            UPDATE fugas
+            SET giro = ?,
+                proceso = ?,
+                frecuencia_semanal = ?,
+                minutos_por_incidente = ?,
+                costo_hora_estimado_mxn = ?,
+                responsable = ?,
+                tiene_datos_accesibles = ?
+            WHERE id = ?
+            """,
+            (
+                data.giro,
+                data.proceso,
+                data.frecuencia_semanal,
+                data.minutos_por_incidente,
+                data.costo_hora_estimado_mxn,
+                data.responsable,
+                int(data.tiene_datos_accesibles),
+                fuga_id,
+            ),
+        )
+        for accion, actor, detalle in audit_entries:
+            conn.execute(
+                """
+                INSERT INTO audit_logs (caso_id, accion, actor, detalle, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (fuga_id, accion, actor, detalle, updated_at),
             )
         conn.commit()
 
