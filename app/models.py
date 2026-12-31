@@ -70,6 +70,8 @@ AuditAction = Literal[
     "PII_ENMASCARADA",
 ]
 
+DecisionState = Literal["PENDIENTE", "APROBADO", "RECHAZADO"]
+
 
 class AuditLog(BaseModel):
     id: int
@@ -401,3 +403,27 @@ def list_audit_logs(caso_id: int, db_path: Path | str | None = None) -> list[Aud
             (caso_id,),
         ).fetchall()
     return [_row_to_audit_log(row) for row in rows]
+
+
+def get_latest_decision_states(db_path: Path | str | None = None) -> dict[int, DecisionState]:
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT a.caso_id, a.accion
+            FROM audit_logs a
+            INNER JOIN (
+                SELECT caso_id, MAX(id) AS max_id
+                FROM audit_logs
+                WHERE accion IN ('APROBADO_HUMANO', 'RECHAZADO_HUMANO')
+                GROUP BY caso_id
+            ) latest ON a.id = latest.max_id
+            """
+        ).fetchall()
+    states: dict[int, DecisionState] = {}
+    for row in rows:
+        if row["accion"] == "APROBADO_HUMANO":
+            states[row["caso_id"]] = "APROBADO"
+        elif row["accion"] == "RECHAZADO_HUMANO":
+            states[row["caso_id"]] = "RECHAZADO"
+    return states
