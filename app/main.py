@@ -401,6 +401,7 @@ def exportar_csv(
     estado: str = "",
     orden: str = "",
 ) -> Response:
+    _verify_same_origin(request)
     db_path = _db_path_for(request)
     data = _query_dashboard_fugas(
         db_path,

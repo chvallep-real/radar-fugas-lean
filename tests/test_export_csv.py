@@ -286,3 +286,13 @@ def test_exportar_registra_auditoria_sin_pii_y_migra_tabla_legacy(tmp_path, monk
     assert "orden=impacto_desc" in log.detalle
     assert "contacto@pyme.mx" not in log.detalle
     assert "[EMAIL_OCULTO]" in log.detalle
+
+
+def test_exportar_rechaza_origen_externo_403_sin_registrar_auditoria(db_and_client):
+    db_path, client = db_and_client
+    res = client.get(
+        "/casos/exportar",
+        headers={"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"},
+    )
+    assert res.status_code == 403
+    assert list_all_audit_logs(accion="EXPORTACION_CSV", db_path=db_path) == []
