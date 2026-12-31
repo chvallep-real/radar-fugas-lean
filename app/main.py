@@ -17,11 +17,13 @@ from pydantic import ValidationError
 from app.models import (
     AuditAction,
     DecisionCreate,
+    DecisionState,
     FugaCreate,
     calcular_resumen,
     create_audit_logs,
     create_fuga_with_audit,
     get_fuga,
+    get_latest_decision_states,
     init_db,
     list_audit_logs,
     list_fugas,
@@ -254,18 +256,107 @@ def _verify_same_origin(request: Request) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Origen no permitido")
 
 
+_VALID_SEMAFOROS: frozenset[str] = frozenset({"ROJO", "AMARILLO", "VERDE"})
+_ESTADO_ALIASES: dict[str, DecisionState] = {
+    "PENDIENTE": "PENDIENTE",
+    "APROBADO": "APROBADO",
+    "APROBADO_HUMANO": "APROBADO",
+    "RECHAZADO": "RECHAZADO",
+    "RECHAZADO_HUMANO": "RECHAZADO",
+}
+_VALID_ORDENES: frozenset[str] = frozenset(
+    {"recientes", "antiguos", "impacto_desc", "impacto_asc"}
+)
+
+
 @app.get("/", response_class=HTMLResponse)
-def dashboard(request: Request) -> HTMLResponse:
-    fugas = list_fugas(_db_path_for(request))
-    resumen = calcular_resumen(fugas)
-    semaforos = {fuga.id: clasificar_semaforo(fuga) for fuga in fugas}
+def dashboard(
+    request: Request,
+    semaforo: str = "",
+    giro: str = "",
+    estado: str = "",
+    orden: str = "",
+) -> HTMLResponse:
+    db_path = _db_path_for(request)
+    todas_fugas = list_fugas(db_path)
+    resumen = calcular_resumen(todas_fugas)
+    semaforos = {fuga.id: clasificar_semaforo(fuga) for fuga in todas_fugas}
+    decision_map = get_latest_decision_states(db_path)
+    estados: dict[int, DecisionState] = {
+        fuga.id: decision_map.get(fuga.id, "PENDIENTE") for fuga in todas_fugas
+    }
+    giros_lookup: dict[str, str] = {}
+    for giro_val in sorted((fuga.giro for fuga in todas_fugas), key=str.casefold):
+        giros_lookup.setdefault(giro_val.casefold(), giro_val)
+    giros_disponibles = list(giros_lookup.values())
+
+    filtros_ignorados: list[str] = []
+
+    semaforo_raw = semaforo.strip().upper()
+    if semaforo_raw in _VALID_SEMAFOROS:
+        semaforo_activo = semaforo_raw
+    else:
+        if semaforo_raw:
+            filtros_ignorados.append("semáforo")
+        semaforo_activo = ""
+
+    estado_raw = estado.strip().upper()
+    if estado_raw in _ESTADO_ALIASES:
+        estado_activo = _ESTADO_ALIASES[estado_raw]
+    else:
+        if estado_raw:
+            filtros_ignorados.append("estado")
+        estado_activo = ""
+
+    giro_raw = giro.strip()
+    giro_activo = giros_lookup.get(giro_raw.casefold(), giro_raw) if giro_raw else ""
+
+    orden_raw = orden.strip().lower()
+    if orden_raw in _VALID_ORDENES:
+        orden_activo = orden_raw
+    else:
+        if orden_raw:
+            filtros_ignorados.append("orden")
+        orden_activo = "recientes"
+
+    fugas_filtradas = [
+        fuga
+        for fuga in todas_fugas
+        if (not semaforo_activo or semaforos[fuga.id].color == semaforo_activo)
+        and (not giro_activo or fuga.giro.casefold() == giro_activo.casefold())
+        and (not estado_activo or estados[fuga.id] == estado_activo)
+    ]
+
+    if orden_activo == "antiguos":
+        fugas_filtradas.sort(key=lambda f: (f.created_at, f.id))
+    elif orden_activo == "impacto_desc":
+        fugas_filtradas.sort(key=lambda f: (f.perdida_mensual_mxn, f.id), reverse=True)
+    elif orden_activo == "impacto_asc":
+        fugas_filtradas.sort(key=lambda f: (f.perdida_mensual_mxn, f.id))
+    else:
+        fugas_filtradas.sort(key=lambda f: (f.created_at, f.id), reverse=True)
+
+    resumen_visible = calcular_resumen(fugas_filtradas)
+    hay_filtros = bool(semaforo_activo or giro_activo or estado_activo)
+
     return templates.TemplateResponse(
         request=request,
         name="dashboard.html",
         context={
-            "fugas": fugas,
+            "fugas": fugas_filtradas,
             "resumen": resumen,
+            "resumen_visible": resumen_visible,
             "semaforos": semaforos,
+            "estados": estados,
+            "giros_disponibles": giros_disponibles,
+            "filtros": {
+                "semaforo": semaforo_activo,
+                "giro": giro_activo,
+                "estado": estado_activo,
+                "orden": orden_activo,
+            },
+            "hay_filtros": hay_filtros,
+            "filtros_ignorados": filtros_ignorados,
         },
     )
 
