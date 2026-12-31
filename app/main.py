@@ -7,10 +7,10 @@ import json
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import FastAPI, Form, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
@@ -20,6 +20,7 @@ from app.models import (
     DecisionState,
     FugaCreate,
     calcular_resumen,
+    create_audit_log,
     create_audit_logs,
     create_fuga_with_audit,
     get_fuga,
@@ -30,6 +31,7 @@ from app.models import (
     update_fuga_with_audit,
 )
 from app.services.baseline import clasificar_semaforo, evaluar_fuga
+from app.services.exporter import export_fugas_csv
 from app.services.sanitizer import format_pii_summary, sanitize_fields, sanitize_text
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -269,15 +271,13 @@ _VALID_ORDENES: frozenset[str] = frozenset(
 )
 
 
-@app.get("/", response_class=HTMLResponse)
-def dashboard(
-    request: Request,
+def _query_dashboard_fugas(
+    db_path: Path | str | None,
     semaforo: str = "",
     giro: str = "",
     estado: str = "",
     orden: str = "",
-) -> HTMLResponse:
-    db_path = _db_path_for(request)
+) -> dict[str, object]:
     todas_fugas = list_fugas(db_path)
     resumen = calcular_resumen(todas_fugas)
     semaforos = {fuga.id: clasificar_semaforo(fuga) for fuga in todas_fugas}
@@ -338,26 +338,104 @@ def dashboard(
 
     resumen_visible = calcular_resumen(fugas_filtradas)
     hay_filtros = bool(semaforo_activo or giro_activo or estado_activo)
+    export_params = {
+        k: v
+        for k, v in (
+            ("semaforo", semaforo_activo),
+            ("giro", giro_activo),
+            ("estado", estado_activo),
+            ("orden", orden_activo if orden_activo != "recientes" else ""),
+        )
+        if v
+    }
+    export_url = (
+        f"/casos/exportar?{urlencode(export_params)}" if export_params else "/casos/exportar"
+    )
 
+    return {
+        "fugas": fugas_filtradas,
+        "resumen": resumen,
+        "resumen_visible": resumen_visible,
+        "semaforos": semaforos,
+        "estados": estados,
+        "giros_disponibles": giros_disponibles,
+        "filtros": {
+            "semaforo": semaforo_activo,
+            "giro": giro_activo,
+            "estado": estado_activo,
+            "orden": orden_activo,
+        },
+        "hay_filtros": hay_filtros,
+        "filtros_ignorados": filtros_ignorados,
+        "export_url": export_url,
+    }
+
+
+@app.get("/", response_class=HTMLResponse)
+def dashboard(
+    request: Request,
+    semaforo: str = "",
+    giro: str = "",
+    estado: str = "",
+    orden: str = "",
+) -> HTMLResponse:
+    context = _query_dashboard_fugas(
+        _db_path_for(request),
+        semaforo=semaforo,
+        giro=giro,
+        estado=estado,
+        orden=orden,
+    )
     return templates.TemplateResponse(
         request=request,
         name="dashboard.html",
-        context={
-            "fugas": fugas_filtradas,
-            "resumen": resumen,
-            "resumen_visible": resumen_visible,
-            "semaforos": semaforos,
-            "estados": estados,
-            "giros_disponibles": giros_disponibles,
-            "filtros": {
-                "semaforo": semaforo_activo,
-                "giro": giro_activo,
-                "estado": estado_activo,
-                "orden": orden_activo,
-            },
-            "hay_filtros": hay_filtros,
-            "filtros_ignorados": filtros_ignorados,
-        },
+        context=context,
+    )
+
+
+@app.get("/casos/exportar")
+def exportar_csv(
+    request: Request,
+    semaforo: str = "",
+    giro: str = "",
+    estado: str = "",
+    orden: str = "",
+) -> Response:
+    db_path = _db_path_for(request)
+    data = _query_dashboard_fugas(
+        db_path,
+        semaforo=semaforo,
+        giro=giro,
+        estado=estado,
+        orden=orden,
+    )
+    fugas_filtradas = data["fugas"]
+    semaforos = data["semaforos"]
+    estados = data["estados"]
+    filtros = data["filtros"]
+
+    csv_content = export_fugas_csv(fugas_filtradas, semaforos, estados)
+
+    giro_seguro = sanitize_text(str(filtros["giro"])).texto_sanitizado
+    detalle = (
+        f"Exportación CSV: {len(fugas_filtradas)} fila(s). "
+        f"Filtros: semaforo={filtros['semaforo'] or 'todos'}, "
+        f"giro={giro_seguro or 'todos'}, "
+        f"estado={filtros['estado'] or 'todos'}, "
+        f"orden={filtros['orden']}."
+    )
+    create_audit_log(
+        caso_id=None,
+        accion="EXPORTACION_CSV",
+        actor="sistema",
+        detalle=detalle,
+        db_path=db_path,
+    )
+
+    return Response(
+        content=csv_content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="radar_fugas.csv"'},
     )
 
 

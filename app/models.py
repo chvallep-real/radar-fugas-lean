@@ -68,6 +68,7 @@ AuditAction = Literal[
     "APROBADO_HUMANO",
     "RECHAZADO_HUMANO",
     "PII_ENMASCARADA",
+    "EXPORTACION_CSV",
 ]
 
 DecisionState = Literal["PENDIENTE", "APROBADO", "RECHAZADO"]
@@ -75,7 +76,7 @@ DecisionState = Literal["PENDIENTE", "APROBADO", "RECHAZADO"]
 
 class AuditLog(BaseModel):
     id: int
-    caso_id: int
+    caso_id: int | None
     accion: AuditAction
     actor: str
     detalle: str
@@ -134,7 +135,7 @@ def init_db(db_path: Path | str | None = None) -> None:
             """
             CREATE TABLE IF NOT EXISTS audit_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                caso_id INTEGER NOT NULL,
+                caso_id INTEGER,
                 accion TEXT NOT NULL,
                 actor TEXT NOT NULL,
                 detalle TEXT NOT NULL DEFAULT '',
@@ -144,6 +145,33 @@ def init_db(db_path: Path | str | None = None) -> None:
             """
         )
         conn.commit()
+        cols = conn.execute("PRAGMA table_info(audit_logs)").fetchall()
+        caso_id_col = next((col for col in cols if col["name"] == "caso_id"), None)
+        if caso_id_col is not None and caso_id_col["notnull"]:
+            conn.execute("PRAGMA foreign_keys = OFF")
+            conn.execute(
+                """
+                CREATE TABLE audit_logs_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    caso_id INTEGER,
+                    accion TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    detalle TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (caso_id) REFERENCES fugas(id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_logs_new (id, caso_id, accion, actor, detalle, created_at)
+                SELECT id, caso_id, accion, actor, detalle, created_at FROM audit_logs
+                """
+            )
+            conn.execute("DROP TABLE audit_logs")
+            conn.execute("ALTER TABLE audit_logs_new RENAME TO audit_logs")
+            conn.commit()
+            conn.execute("PRAGMA foreign_keys = ON")
 
 
 def _row_to_fuga(row: sqlite3.Row) -> Fuga:
@@ -332,7 +360,7 @@ def _row_to_audit_log(row: sqlite3.Row) -> AuditLog:
 
 
 def create_audit_log(
-    caso_id: int,
+    caso_id: int | None,
     accion: AuditAction,
     actor: str,
     detalle: str = "",
@@ -402,6 +430,22 @@ def list_audit_logs(caso_id: int, db_path: Path | str | None = None) -> list[Aud
             "SELECT * FROM audit_logs WHERE caso_id = ? ORDER BY id DESC",
             (caso_id,),
         ).fetchall()
+    return [_row_to_audit_log(row) for row in rows]
+
+
+def list_all_audit_logs(
+    accion: AuditAction | None = None,
+    db_path: Path | str | None = None,
+) -> list[AuditLog]:
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        if accion is not None:
+            rows = conn.execute(
+                "SELECT * FROM audit_logs WHERE accion = ? ORDER BY id DESC",
+                (accion,),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM audit_logs ORDER BY id DESC").fetchall()
     return [_row_to_audit_log(row) for row in rows]
 
 
