@@ -418,3 +418,43 @@ def test_reintento_tras_422_descarta_conteo_si_se_edita_campo_y_rechaza_token_al
         follow_redirects=False,
     )
     assert res_tampered.status_code == 422
+
+
+def test_reintento_tras_422_no_cuenta_marcador_literal_previo_si_se_borra_el_enmascarado(
+    db_and_client,
+):
+    db_path, client = db_and_client
+    res_422 = client.post(
+        "/casos",
+        data={
+            "giro": "Servicios",
+            "proceso": "Plantilla [EMAIL_OCULTO] y ana@cliente.mx",
+            "frecuencia_semanal": "0",
+            "minutos_por_incidente": "20",
+            "costo_hora_estimado_mxn": "200",
+            "responsable": "Laura",
+            "tiene_datos_accesibles": "true",
+        },
+        follow_redirects=False,
+    )
+    assert res_422.status_code == 422
+    pii_state = _extract_input_value(res_422.text, "pii_state")
+
+    res_ok = client.post(
+        "/casos",
+        data={
+            "giro": "Servicios",
+            "proceso": "Plantilla [EMAIL_OCULTO]",
+            "frecuencia_semanal": "6",
+            "minutos_por_incidente": "20",
+            "costo_hora_estimado_mxn": "200",
+            "responsable": "Laura",
+            "tiene_datos_accesibles": "true",
+            "pii_state": pii_state,
+        },
+        follow_redirects=False,
+    )
+    assert res_ok.status_code == 303
+    assert res_ok.headers["location"] == "/casos/1"
+    logs = list_audit_logs(1, db_path)
+    assert [log.accion for log in logs] == ["CREACION"]

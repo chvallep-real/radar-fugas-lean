@@ -173,6 +173,7 @@ def crear_caso(
 
     preserved_fields: dict[str, str] = {}
     preserved_counts: dict[str, dict[str, int]] = {}
+    preserved_baselines: dict[str, dict[str, int]] = {}
     validation_valores = dict(valores)
     for field in _FUGA_TEXT_LIMITS:
         stripped = str(valores[field]).strip()
@@ -182,19 +183,29 @@ def crear_caso(
         prior_counts = entry.get("c")
         if not isinstance(prior_counts, dict):
             continue
+        prior_baselines = entry.get("b") if isinstance(entry.get("b"), dict) else {}
         if entry.get("h") == _hash_text(stripped):
             preserved_fields[field] = stripped
             preserved_counts[field] = {
                 k: int(v) for k, v in prior_counts.items() if k in _PII_PLACEHOLDERS and int(v) > 0
             }
+            preserved_baselines[field] = {
+                k: int(v)
+                for k, v in prior_baselines.items()
+                if k in _PII_PLACEHOLDERS and int(v) > 0
+            }
             validation_valores[field] = "x"
         else:
-            carried = {
-                pii_type: min(int(prior_counts[pii_type]), stripped.count(placeholder))
-                for pii_type, placeholder in _PII_PLACEHOLDERS.items()
-                if pii_type in prior_counts and int(prior_counts[pii_type]) > 0
-            }
-            carried = {k: v for k, v in carried.items() if v > 0}
+            carried = {}
+            for pii_type, placeholder in _PII_PLACEHOLDERS.items():
+                prior_qty = int(prior_counts.get(pii_type, 0))
+                if prior_qty <= 0:
+                    continue
+                baseline_qty = max(0, int(prior_baselines.get(pii_type, 0)))
+                remaining_generated = max(0, stripped.count(placeholder) - baseline_qty)
+                kept = min(prior_qty, remaining_generated)
+                if kept > 0:
+                    carried[pii_type] = kept
             if carried:
                 preserved_counts[field] = carried
 
@@ -211,6 +222,7 @@ def crear_caso(
                     next_state[field] = {
                         "h": _hash_text(preserved_fields[field]),
                         "c": preserved_counts[field],
+                        "b": preserved_baselines.get(field, {}),
                     }
                 continue
             stripped = str(valores[field]).strip()
@@ -219,11 +231,21 @@ def crear_caso(
                 continue
             result = sanitize_text(stripped)
             sanitized_valores[field] = result.texto_sanitizado
-            combined = _merge_pii_counts(preserved_counts.get(field, {}), result.conteo_por_tipo)
+            carried_for_field = preserved_counts.get(field, {})
+            combined = _merge_pii_counts(carried_for_field, result.conteo_por_tipo)
             if combined:
+                baseline_for_field = {
+                    pii_type: max(
+                        0,
+                        stripped.count(placeholder) - carried_for_field.get(pii_type, 0),
+                    )
+                    for pii_type, placeholder in _PII_PLACEHOLDERS.items()
+                    if stripped.count(placeholder) > carried_for_field.get(pii_type, 0)
+                }
                 next_state[field] = {
                     "h": _hash_text(result.texto_sanitizado),
                     "c": combined,
+                    "b": baseline_for_field,
                 }
         valores_seguros = {**valores, **sanitized_valores}
         return templates.TemplateResponse(
