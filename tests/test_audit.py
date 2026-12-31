@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import html
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -249,3 +252,209 @@ def test_decision_acepta_responsable_autocompletado_expandido_por_pii(db_and_cli
     assert res_decision.status_code == 303
     logs = list_audit_logs(1, db_path)
     assert logs[0].accion == "APROBADO_HUMANO"
+
+
+def _extract_input_value(html_text: str, field_name: str) -> str:
+    match = re.search(
+        rf'<input[^>]*\bname="{re.escape(field_name)}"[^>]*\bvalue="([^"]*)"',
+        html_text,
+    )
+    assert match is not None, f"No se encontró el campo {field_name} en el HTML"
+    return html.unescape(match.group(1))
+
+
+def test_reintento_tras_422_permite_campos_enmascarados_expandidos_sobre_max_length(db_and_client):
+    db_path, client = db_and_client
+    proceso_200 = ("a" * 189) + " 5512345678"
+    responsable_120 = ("r" * 113) + " a@b.co"
+    assert len(proceso_200) == 200
+    assert len(responsable_120) == 120
+
+    res_422 = client.post(
+        "/casos",
+        data={
+            "giro": "Servicios",
+            "proceso": proceso_200,
+            "frecuencia_semanal": "0",
+            "minutos_por_incidente": "20",
+            "costo_hora_estimado_mxn": "200",
+            "responsable": responsable_120,
+            "tiene_datos_accesibles": "true",
+        },
+        follow_redirects=False,
+    )
+    assert res_422.status_code == 422
+    proceso_masked = _extract_input_value(res_422.text, "proceso")
+    responsable_masked = _extract_input_value(res_422.text, "responsable")
+    pii_state = _extract_input_value(res_422.text, "pii_state")
+    assert len(proceso_masked) == 202
+    assert len(responsable_masked) == 128
+    assert pii_state
+
+    res_ok = client.post(
+        "/casos",
+        data={
+            "giro": "Servicios",
+            "proceso": proceso_masked,
+            "frecuencia_semanal": "10",
+            "minutos_por_incidente": "20",
+            "costo_hora_estimado_mxn": "200",
+            "responsable": responsable_masked,
+            "tiene_datos_accesibles": "true",
+            "pii_state": pii_state,
+        },
+        follow_redirects=False,
+    )
+    assert res_ok.status_code == 303
+    assert res_ok.headers["location"] == "/casos/1?pii_enmascarada=1"
+
+    fuga = get_fuga(1, db_path)
+    assert fuga is not None
+    assert fuga.proceso == proceso_masked
+    assert fuga.responsable == responsable_masked
+
+    logs = list_audit_logs(1, db_path)
+    assert [log.accion for log in logs] == ["PII_ENMASCARADA", "CREACION"]
+    assert "EMAIL (1)" in logs[0].detalle
+    assert "TEL (1)" in logs[0].detalle
+
+
+def test_reintento_tras_422_conserva_conteo_por_campo_de_pii_en_bitacora(db_and_client):
+    db_path, client = db_and_client
+    res_422 = client.post(
+        "/casos",
+        data={
+            "giro": "Distribuidora",
+            "proceso": "Cobranza a ana@cliente.mx y juan@cliente.mx",
+            "frecuencia_semanal": "0",
+            "minutos_por_incidente": "30",
+            "costo_hora_estimado_mxn": "250",
+            "responsable": "Carlos 5512345678",
+            "tiene_datos_accesibles": "true",
+        },
+        follow_redirects=False,
+    )
+    assert res_422.status_code == 422
+    proceso_masked = _extract_input_value(res_422.text, "proceso")
+    responsable_masked = _extract_input_value(res_422.text, "responsable")
+    pii_state = _extract_input_value(res_422.text, "pii_state")
+
+    res_ok = client.post(
+        "/casos",
+        data={
+            "giro": "Distribuidora",
+            "proceso": proceso_masked,
+            "frecuencia_semanal": "8",
+            "minutos_por_incidente": "30",
+            "costo_hora_estimado_mxn": "250",
+            "responsable": responsable_masked,
+            "tiene_datos_accesibles": "true",
+            "pii_state": pii_state,
+        },
+        follow_redirects=False,
+    )
+    assert res_ok.status_code == 303
+    assert res_ok.headers["location"] == "/casos/1?pii_enmascarada=1"
+
+    logs = list_audit_logs(1, db_path)
+    assert [log.accion for log in logs] == ["PII_ENMASCARADA", "CREACION"]
+    assert "EMAIL (2)" in logs[0].detalle
+    assert "TEL (1)" in logs[0].detalle
+
+
+def test_reintento_tras_422_descarta_conteo_si_se_edita_campo_y_rechaza_token_alterado(
+    db_and_client,
+):
+    db_path, client = db_and_client
+    res_422 = client.post(
+        "/casos",
+        data={
+            "giro": "Servicios",
+            "proceso": "Cobranza a ana@cliente.mx",
+            "frecuencia_semanal": "0",
+            "minutos_por_incidente": "20",
+            "costo_hora_estimado_mxn": "200",
+            "responsable": "Carlos 5512345678",
+            "tiene_datos_accesibles": "true",
+        },
+        follow_redirects=False,
+    )
+    assert res_422.status_code == 422
+    responsable_masked = _extract_input_value(res_422.text, "responsable")
+    pii_state = _extract_input_value(res_422.text, "pii_state")
+
+    res_ok = client.post(
+        "/casos",
+        data={
+            "giro": "Servicios",
+            "proceso": "Cobranza sin datos personales",
+            "frecuencia_semanal": "6",
+            "minutos_por_incidente": "20",
+            "costo_hora_estimado_mxn": "200",
+            "responsable": responsable_masked,
+            "tiene_datos_accesibles": "true",
+            "pii_state": pii_state,
+        },
+        follow_redirects=False,
+    )
+    assert res_ok.status_code == 303
+    logs = list_audit_logs(1, db_path)
+    assert [log.accion for log in logs] == ["PII_ENMASCARADA", "CREACION"]
+    assert "TEL (1)" in logs[0].detalle
+    assert "EMAIL" not in logs[0].detalle
+
+    res_tampered = client.post(
+        "/casos",
+        data={
+            "giro": "Servicios",
+            "proceso": "x" * 205,
+            "frecuencia_semanal": "6",
+            "minutos_por_incidente": "20",
+            "costo_hora_estimado_mxn": "200",
+            "responsable": "Laura",
+            "tiene_datos_accesibles": "true",
+            "pii_state": pii_state + "tampered",
+        },
+        follow_redirects=False,
+    )
+    assert res_tampered.status_code == 422
+
+
+def test_reintento_tras_422_no_cuenta_marcador_literal_previo_si_se_borra_el_enmascarado(
+    db_and_client,
+):
+    db_path, client = db_and_client
+    res_422 = client.post(
+        "/casos",
+        data={
+            "giro": "Servicios",
+            "proceso": "Plantilla [EMAIL_OCULTO] y ana@cliente.mx",
+            "frecuencia_semanal": "0",
+            "minutos_por_incidente": "20",
+            "costo_hora_estimado_mxn": "200",
+            "responsable": "Laura",
+            "tiene_datos_accesibles": "true",
+        },
+        follow_redirects=False,
+    )
+    assert res_422.status_code == 422
+    pii_state = _extract_input_value(res_422.text, "pii_state")
+
+    res_ok = client.post(
+        "/casos",
+        data={
+            "giro": "Servicios",
+            "proceso": "Plantilla [EMAIL_OCULTO]",
+            "frecuencia_semanal": "6",
+            "minutos_por_incidente": "20",
+            "costo_hora_estimado_mxn": "200",
+            "responsable": "Laura",
+            "tiene_datos_accesibles": "true",
+            "pii_state": pii_state,
+        },
+        follow_redirects=False,
+    )
+    assert res_ok.status_code == 303
+    assert res_ok.headers["location"] == "/casos/1"
+    logs = list_audit_logs(1, db_path)
+    assert [log.accion for log in logs] == ["CREACION"]
