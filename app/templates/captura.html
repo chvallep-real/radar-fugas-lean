@@ -30,6 +30,9 @@
 
 <article>
   <form id="wizard-form" method="post" action="/casos" hx-boost="false">
+    {% if pii_state %}
+      <input type="hidden" name="pii_state" value="{{ pii_state }}">
+    {% endif %}
     <section class="wizard-panel" data-step="1">
       <h2>Paso 1: Giro y proceso</h2>
       <label for="giro">

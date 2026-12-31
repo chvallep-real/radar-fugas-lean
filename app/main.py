@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import json
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -22,12 +27,65 @@ from app.models import (
     list_fugas,
 )
 from app.services.baseline import clasificar_semaforo, evaluar_fuga
-from app.services.sanitizer import format_pii_summary, sanitize_fields
+from app.services.sanitizer import format_pii_summary, sanitize_fields, sanitize_text
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 templates.env.filters["mxn"] = lambda value: f"${value:,.2f} MXN"
 templates.env.filters["horas"] = lambda value: f"{value:,.2f} h"
+
+_FUGA_TEXT_LIMITS: dict[str, int] = {
+    "giro": 120,
+    "proceso": 200,
+    "responsable": 120,
+}
+_PII_PLACEHOLDERS: dict[str, str] = {
+    "EMAIL": "[EMAIL_OCULTO]",
+    "CURP": "[CURP_OCULTO]",
+    "RFC": "[RFC_OCULTO]",
+    "TEL": "[TEL_OCULTO]",
+}
+_PII_STATE_SECRET = secrets.token_bytes(32)
+
+
+def _hash_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _encode_pii_state(state: dict[str, dict[str, object]]) -> str:
+    if not state:
+        return ""
+    payload = json.dumps(state, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    sig = hmac.new(_PII_STATE_SECRET, payload, hashlib.sha256).hexdigest()
+    encoded = base64.urlsafe_b64encode(payload).decode("ascii")
+    return f"{encoded}.{sig}"
+
+
+def _decode_pii_state(token: str) -> dict[str, dict[str, object]]:
+    if not token or "." not in token:
+        return {}
+    encoded, sig = token.rsplit(".", 1)
+    try:
+        payload = base64.urlsafe_b64decode(encoded.encode("ascii"))
+    except (ValueError, UnicodeEncodeError):
+        return {}
+    expected_sig = hmac.new(_PII_STATE_SECRET, payload, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected_sig):
+        return {}
+    try:
+        parsed = json.loads(payload.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _merge_pii_counts(*count_maps: dict[str, int]) -> dict[str, int]:
+    merged: dict[str, int] = {}
+    for pii_type in _PII_PLACEHOLDERS:
+        total = sum(counts.get(pii_type, 0) for counts in count_maps)
+        if total > 0:
+            merged[pii_type] = total
+    return merged
 
 
 @asynccontextmanager
@@ -84,6 +142,7 @@ def captura(request: Request) -> HTMLResponse:
         context={
             "errores": [],
             "valores": {},
+            "pii_state": "",
         },
     )
 
@@ -98,8 +157,10 @@ def crear_caso(
     costo_hora_estimado_mxn: float = Form(...),
     responsable: str = Form(...),
     tiene_datos_accesibles: bool = Form(False),
+    pii_state: str = Form(""),
 ):
     _verify_same_origin(request)
+    prior_state = _decode_pii_state(pii_state)
     valores = {
         "giro": giro,
         "proceso": proceso,
@@ -109,33 +170,81 @@ def crear_caso(
         "responsable": responsable,
         "tiene_datos_accesibles": tiene_datos_accesibles,
     }
+
+    preserved_fields: dict[str, str] = {}
+    preserved_counts: dict[str, dict[str, int]] = {}
+    validation_valores = dict(valores)
+    for field in _FUGA_TEXT_LIMITS:
+        stripped = str(valores[field]).strip()
+        entry = prior_state.get(field)
+        if not isinstance(entry, dict):
+            continue
+        prior_counts = entry.get("c")
+        if not isinstance(prior_counts, dict):
+            continue
+        if entry.get("h") == _hash_text(stripped):
+            preserved_fields[field] = stripped
+            preserved_counts[field] = {
+                k: int(v) for k, v in prior_counts.items() if k in _PII_PLACEHOLDERS and int(v) > 0
+            }
+            validation_valores[field] = "x"
+        else:
+            carried = {
+                pii_type: min(int(prior_counts[pii_type]), stripped.count(placeholder))
+                for pii_type, placeholder in _PII_PLACEHOLDERS.items()
+                if pii_type in prior_counts and int(prior_counts[pii_type]) > 0
+            }
+            carried = {k: v for k, v in carried.items() if v > 0}
+            if carried:
+                preserved_counts[field] = carried
+
     try:
-        payload = FugaCreate(**valores)
+        payload = FugaCreate(**validation_valores)
     except ValidationError as exc:
         errores = [err["msg"] for err in exc.errors()]
-        safe_limits = {"giro": 120, "proceso": 200, "responsable": 120}
-        bounded_text = {
-            field: value.strip() if len(value.strip()) <= limit else ""
-            for field, limit in safe_limits.items()
-            for value in [str(valores[field])]
-        }
-        sanitized_valores, _ = sanitize_fields(bounded_text)
+        sanitized_valores: dict[str, str] = {}
+        next_state: dict[str, dict[str, object]] = {}
+        for field, limit in _FUGA_TEXT_LIMITS.items():
+            if field in preserved_fields:
+                sanitized_valores[field] = preserved_fields[field]
+                if field in preserved_counts:
+                    next_state[field] = {
+                        "h": _hash_text(preserved_fields[field]),
+                        "c": preserved_counts[field],
+                    }
+                continue
+            stripped = str(valores[field]).strip()
+            if len(stripped) > limit:
+                sanitized_valores[field] = ""
+                continue
+            result = sanitize_text(stripped)
+            sanitized_valores[field] = result.texto_sanitizado
+            combined = _merge_pii_counts(preserved_counts.get(field, {}), result.conteo_por_tipo)
+            if combined:
+                next_state[field] = {
+                    "h": _hash_text(result.texto_sanitizado),
+                    "c": combined,
+                }
         valores_seguros = {**valores, **sanitized_valores}
         return templates.TemplateResponse(
             request=request,
             name="captura.html",
-            context={"errores": errores, "valores": valores_seguros},
+            context={
+                "errores": errores,
+                "valores": valores_seguros,
+                "pii_state": _encode_pii_state(next_state),
+            },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
 
-    sanitized_text, pii_counts = sanitize_fields(
-        {
-            "giro": payload.giro,
-            "proceso": payload.proceso,
-            "responsable": payload.responsable,
-        }
-    )
-    payload = payload.model_copy(update=sanitized_text)
+    fields_to_sanitize = {
+        field: getattr(payload, field)
+        for field in _FUGA_TEXT_LIMITS
+        if field not in preserved_fields
+    }
+    sanitized_new, new_pii_counts = sanitize_fields(fields_to_sanitize)
+    payload = payload.model_copy(update={**preserved_fields, **sanitized_new})
+    pii_counts = _merge_pii_counts(*preserved_counts.values(), new_pii_counts)
 
     db_path = _db_path_for(request)
     audit_entries: list[tuple[AuditAction, str, str]] = [
