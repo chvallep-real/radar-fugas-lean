@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+
+{% block title %}Editar Caso #{{ fuga.id }} — Radar de Fugas Lean{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Editar caso #{{ fuga.id }}</h1>
+    <p class="secondary" style="margin: 0;">Actualiza los datos operativos; la línea base, el semáforo y la Ficha A.I.R.E. se recalculan automáticamente.</p>
+  </div>
+  <a href="/casos/{{ fuga.id }}" class="secondary">Volver al caso</a>
+</div>
+
+{% if errores %}
+<div class="alert-error" role="alert">
+  <strong>Revisa los datos editados:</strong>
+  <ul style="margin-bottom: 0;">
+    {% for error in errores %}
+      <li>{{ error }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<article>
+  <form id="edit-case-form" method="post" action="/casos/{{ fuga.id }}/editar" hx-boost="false">
+    {% if pii_state %}
+      <input type="hidden" name="pii_state" value="{{ pii_state }}">
+    {% endif %}
+
+    <label for="giro">
+      Giro del negocio
+      <input
+        type="text"
+        id="giro"
+        name="giro"
+        value="{{ valores.get('giro', '') }}"
+        pattern=".*\S.*"
+        title="Ingresa al menos un carácter visible"
+        required
+      >
+    </label>
+
+    <label for="proceso">
+      Proceso con fuga operativa
+      <input
+        type="text"
+        id="proceso"
+        name="proceso"
+        value="{{ valores.get('proceso', '') }}"
+        pattern=".*\S.*"
+        title="Ingresa al menos un carácter visible"
+        required
+      >
+    </label>
+
+    <div class="grid">
+      <label for="frecuencia_semanal">
+        Frecuencia semanal
+        <input
+          type="number"
+          id="frecuencia_semanal"
+          name="frecuencia_semanal"
+          step="any"
+          min="0.01"
+          value="{{ valores.get('frecuencia_semanal', '') }}"
+          required
+        >
+      </label>
+
+      <label for="minutos_por_incidente">
+        Minutos por incidente
+        <input
+          type="number"
+          id="minutos_por_incidente"
+          name="minutos_por_incidente"
+          step="any"
+          min="0.01"
+          value="{{ valores.get('minutos_por_incidente', '') }}"
+          required
+        >
+      </label>
+
+      <label for="costo_hora_estimado_mxn">
+        Costo hora estimado (MXN)
+        <input
+          type="number"
+          id="costo_hora_estimado_mxn"
+          name="costo_hora_estimado_mxn"
+          step="any"
+          min="0.01"
+          value="{{ valores.get('costo_hora_estimado_mxn', '') }}"
+          required
+        >
+      </label>
+    </div>
+
+    <div class="grid">
+      <label for="responsable">
+        Responsable del proceso
+        <input
+          type="text"
+          id="responsable"
+          name="responsable"
+          value="{{ valores.get('responsable', '') }}"
+          pattern=".*\S.*"
+          title="Ingresa al menos un carácter visible"
+          required
+        >
+      </label>
+
+      <label for="actor">
+        Quién edita (opcional)
+        <input
+          type="text"
+          id="actor"
+          name="actor"
+          value="{{ valores.get('actor', '') }}"
+          placeholder="Por defecto usa el responsable"
+        >
+      </label>
+    </div>
+
+    <label for="tiene_datos_accesibles">
+      <input
+        type="checkbox"
+        id="tiene_datos_accesibles"
+        name="tiene_datos_accesibles"
+        value="true"
+        {% if valores.get('tiene_datos_accesibles') %}checked{% endif %}
+      >
+      Tiene datos accesibles (hojas de cálculo, ERP, CRM o registros digitales)
+    </label>
+
+    <div class="wizard-actions">
+      <a href="/casos/{{ fuga.id }}" role="button" class="secondary outline">Cancelar</a>
+      <button type="submit">Guardar cambios</button>
+    </div>
+  </form>
+</article>
+{% endblock %}
