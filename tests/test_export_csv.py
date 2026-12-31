@@ -298,3 +298,30 @@ def test_exportar_rechaza_origen_externo_403_sin_registrar_auditoria(db_and_clie
     )
     assert res.status_code == 403
     assert list_all_audit_logs(accion="EXPORTACION_CSV", db_path=db_path) == []
+
+
+def test_exportar_conserva_precision_de_entradas_numericas(db_and_client):
+    _, client = db_and_client
+    assert (
+        client.post(
+            "/casos",
+            data={
+                "giro": "Logística",
+                "proceso": "Cálculo fino de tarifa",
+                "frecuencia_semanal": "12.345678",
+                "minutos_por_incidente": "7.125",
+                "costo_hora_estimado_mxn": "125.555",
+                "responsable": "Elena",
+                "tiene_datos_accesibles": "true",
+            },
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+
+    res = client.get("/casos/exportar")
+    assert res.status_code == 200
+    rows = _parse_csv(res.text)
+    assert rows[0]["frecuencia_semanal"] == "12.345678"
+    assert rows[0]["minutos_por_incidente"] == "7.125"
+    assert rows[0]["costo_hora_estimado_mxn"] == "125.555"
