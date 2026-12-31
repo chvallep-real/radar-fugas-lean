@@ -112,6 +112,7 @@ def _process_fuga_form(
     preserved_fields: dict[str, str] = {}
     preserved_counts: dict[str, dict[str, int]] = {}
     preserved_baselines: dict[str, dict[str, int]] = {}
+    effective_limits: dict[str, int] = dict(text_limits)
     validation_valores = {k: v for k, v in valores.items() if k in _EDITABLE_FIELDS}
     extra_errors: list[str] = []
 
@@ -121,6 +122,7 @@ def _process_fuga_form(
         if isinstance(entry, dict) and isinstance(entry.get("c"), dict):
             prior_counts = entry["c"]
             prior_baselines = entry.get("b") if isinstance(entry.get("b"), dict) else {}
+            prior_excess = max(0, int(entry.get("x", 0))) if isinstance(entry.get("x"), int) else 0
             if entry.get("h") == _hash_text(stripped):
                 preserved_fields[field] = stripped
                 preserved_counts[field] = {
@@ -133,6 +135,7 @@ def _process_fuga_form(
                     for k, v in prior_baselines.items()
                     if k in _PII_PLACEHOLDERS and int(v) > 0
                 }
+                effective_limits[field] = max(limit, len(stripped))
                 if field in _FUGA_TEXT_LIMITS:
                     validation_valores[field] = "x"
                 continue
@@ -150,8 +153,16 @@ def _process_fuga_form(
             if carried:
                 preserved_counts[field] = carried
 
-        if field not in _FUGA_TEXT_LIMITS and len(stripped) > limit:
-            extra_errors.append(f"El campo {field} no puede exceder {limit} caracteres.")
+            has_placeholder = any(ph in stripped for ph in _PII_PLACEHOLDERS.values())
+            if prior_excess > 0 and has_placeholder:
+                effective_limits[field] = limit + prior_excess
+                if field in _FUGA_TEXT_LIMITS and 1 <= len(stripped) <= effective_limits[field]:
+                    validation_valores[field] = "x"
+
+        if field not in _FUGA_TEXT_LIMITS and len(stripped) > effective_limits[field]:
+            extra_errors.append(
+                f"El campo {field} no puede exceder {effective_limits[field]} caracteres."
+            )
 
     errores: list[str] = list(extra_errors)
     payload: FugaCreate | None = None
@@ -170,17 +181,19 @@ def _process_fuga_form(
                     "h": _hash_text(preserved_fields[field]),
                     "c": preserved_counts.get(field, {}),
                     "b": preserved_baselines.get(field, {}),
+                    "x": max(0, len(preserved_fields[field]) - limit),
                 }
                 continue
             stripped = str(valores.get(field, "")).strip()
-            if len(stripped) > limit:
+            if len(stripped) > effective_limits[field]:
                 sanitized_valores[field] = ""
                 continue
             result = sanitize_text(stripped)
             sanitized_valores[field] = result.texto_sanitizado
             carried_for_field = preserved_counts.get(field, {})
             combined = _merge_pii_counts(carried_for_field, result.conteo_por_tipo)
-            if combined:
+            excess = max(0, len(result.texto_sanitizado) - limit)
+            if combined or excess > 0:
                 baseline_for_field = {
                     pii_type: max(
                         0,
@@ -193,16 +206,13 @@ def _process_fuga_form(
                     "h": _hash_text(result.texto_sanitizado),
                     "c": combined,
                     "b": baseline_for_field,
+                    "x": excess,
                 }
         valores_seguros = {**valores, **sanitized_valores}
         return None, {}, errores, valores_seguros, _encode_pii_state(next_state)
 
     fields_to_sanitize = {
-        field: (
-            getattr(payload, field)
-            if field in _FUGA_TEXT_LIMITS
-            else str(valores.get(field, "")).strip()
-        )
+        field: str(valores.get(field, "")).strip()
         for field in text_limits
         if field not in preserved_fields
     }
@@ -341,7 +351,12 @@ def editar_caso_vista(request: Request, caso_id: int) -> HTMLResponse:
     for field, limit in _FUGA_TEXT_LIMITS.items():
         current = str(getattr(fuga, field))
         if len(current) > limit:
-            initial_state[field] = {"h": _hash_text(current), "c": {}, "b": {}}
+            initial_state[field] = {
+                "h": _hash_text(current),
+                "c": {},
+                "b": {},
+                "x": len(current) - limit,
+            }
 
     return templates.TemplateResponse(
         request=request,

@@ -285,6 +285,73 @@ def test_editar_caso_ya_expandido_en_bd_sin_tocar_texto_no_re_registra_pii(db_an
     assert [log.accion for log in logs] == ["EDICION", "PII_ENMASCARADA", "CREACION"]
 
 
+def test_corregir_texto_del_mismo_tamano_expandido_por_pii_no_borra_borrador_ni_falla(
+    db_and_client,
+):
+    db_path, client = db_and_client
+    _create_base_case(client, frecuencia_semanal="8", tiene_datos_accesibles="true")
+
+    proceso_200 = ("p" * 189) + " 5512345678"
+    res_422 = client.post(
+        "/casos/1/editar",
+        data={
+            "giro": "Distribuidora",
+            "proceso": proceso_200,
+            "frecuencia_semanal": "0",
+            "minutos_por_incidente": "30",
+            "costo_hora_estimado_mxn": "200",
+            "responsable": "Laura Gómez",
+            "tiene_datos_accesibles": "true",
+        },
+        follow_redirects=False,
+    )
+    assert res_422.status_code == 422
+    proceso_masked = _extract_input_value(res_422.text, "proceso")
+    pii_state = _extract_input_value(res_422.text, "pii_state")
+    proceso_editado = "q" + proceso_masked[1:]
+    assert len(proceso_editado) == 202
+
+    res_422_again = client.post(
+        "/casos/1/editar",
+        data={
+            "giro": "Distribuidora",
+            "proceso": proceso_editado,
+            "frecuencia_semanal": "0",
+            "minutos_por_incidente": "30",
+            "costo_hora_estimado_mxn": "200",
+            "responsable": "Laura Gómez",
+            "tiene_datos_accesibles": "true",
+            "pii_state": pii_state,
+        },
+        follow_redirects=False,
+    )
+    assert res_422_again.status_code == 422
+    assert _extract_input_value(res_422_again.text, "proceso") == proceso_editado
+    pii_state_2 = _extract_input_value(res_422_again.text, "pii_state")
+
+    res_ok = client.post(
+        "/casos/1/editar",
+        data={
+            "giro": "Distribuidora",
+            "proceso": proceso_editado,
+            "frecuencia_semanal": "10",
+            "minutos_por_incidente": "30",
+            "costo_hora_estimado_mxn": "200",
+            "responsable": "Laura Gómez",
+            "tiene_datos_accesibles": "true",
+            "pii_state": pii_state_2,
+        },
+        follow_redirects=False,
+    )
+    assert res_ok.status_code == 303
+    fuga = get_fuga(1, db_path)
+    assert fuga is not None
+    assert fuga.proceso == proceso_editado
+    logs = list_audit_logs(1, db_path)
+    assert [log.accion for log in logs] == ["PII_ENMASCARADA", "EDICION", "CREACION"]
+    assert "TEL (1)" in logs[0].detalle
+
+
 def test_editar_caso_inexistente_404_invalido_422_y_origen_externo_403(db_and_client):
     _db_path, client = db_and_client
     _create_base_case(client)
