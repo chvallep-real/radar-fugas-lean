@@ -264,6 +264,8 @@ def test_exportar_registra_auditoria_sin_pii_y_migra_tabla_legacy(tmp_path, monk
         )
         """
     )
+    # Simulamos tabla auxiliar residual de una migración interrumpida previamente
+    conn.execute("CREATE TABLE audit_logs_new (id INTEGER PRIMARY KEY)")
     conn.commit()
     conn.close()
 

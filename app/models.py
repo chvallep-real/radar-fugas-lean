@@ -149,29 +149,32 @@ def init_db(db_path: Path | str | None = None) -> None:
         caso_id_col = next((col for col in cols if col["name"] == "caso_id"), None)
         if caso_id_col is not None and caso_id_col["notnull"]:
             conn.execute("PRAGMA foreign_keys = OFF")
-            conn.execute(
-                """
-                CREATE TABLE audit_logs_new (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    caso_id INTEGER,
-                    accion TEXT NOT NULL,
-                    actor TEXT NOT NULL,
-                    detalle TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY (caso_id) REFERENCES fugas(id) ON DELETE CASCADE
+            try:
+                conn.execute("DROP TABLE IF EXISTS audit_logs_new")
+                conn.execute(
+                    """
+                    CREATE TABLE audit_logs_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        caso_id INTEGER,
+                        accion TEXT NOT NULL,
+                        actor TEXT NOT NULL,
+                        detalle TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY (caso_id) REFERENCES fugas(id) ON DELETE CASCADE
+                    )
+                    """
                 )
-                """
-            )
-            conn.execute(
-                """
-                INSERT INTO audit_logs_new (id, caso_id, accion, actor, detalle, created_at)
-                SELECT id, caso_id, accion, actor, detalle, created_at FROM audit_logs
-                """
-            )
-            conn.execute("DROP TABLE audit_logs")
-            conn.execute("ALTER TABLE audit_logs_new RENAME TO audit_logs")
-            conn.commit()
-            conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute(
+                    """
+                    INSERT INTO audit_logs_new (id, caso_id, accion, actor, detalle, created_at)
+                    SELECT id, caso_id, accion, actor, detalle, created_at FROM audit_logs
+                    """
+                )
+                conn.execute("DROP TABLE audit_logs")
+                conn.execute("ALTER TABLE audit_logs_new RENAME TO audit_logs")
+                conn.commit()
+            finally:
+                conn.execute("PRAGMA foreign_keys = ON")
 
 
 def _row_to_fuga(row: sqlite3.Row) -> Fuga:
